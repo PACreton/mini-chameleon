@@ -49,6 +49,7 @@ set( DGETRF_srcs
 # ------------------------------------------------------
 set( myblas_srcs
   fctlist.c
+  affiche.c
   ${DDOT_srcs}
   ${DGEMM_srcs}
   ${DGETRF_srcs}

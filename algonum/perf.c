@@ -43,50 +43,52 @@ void perf(perf_t *p)
 #if defined(ENABLE_MPI)
     MPI_Barrier( MPI_COMM_WORLD );
 #endif
-    gettimeofday( p, NULL );
+    // gettimeofday( p, NULL );
+    clock_gettime(CLOCK_MONOTONIC, p);
 }
 
 void perf_diff(const perf_t *begin, perf_t *end)
 {
     end->tv_sec  = end->tv_sec  - begin->tv_sec;
-    end->tv_usec = end->tv_usec - begin->tv_usec;
-    if (end->tv_usec < 0)
+    end->tv_nsec = end->tv_nsec - begin->tv_nsec;
+    if (end->tv_nsec < 0)
     {
         (end->tv_sec)--;
-        end->tv_usec += 1.e6;
+        end->tv_nsec += 1000000000L;
     }
 
     if ( (end->tv_sec  == 0) &&
-         (end->tv_usec == 0) )
+         (end->tv_nsec == 0) )
     {
-        end->tv_usec = 1;
+        end->tv_nsec = 1;
     }
 }
 
 void perf_printh(const perf_t *p)
 {
     long m = p->tv_sec / 60;
-    long s = p->tv_sec - m * 60;
-    long ms = p->tv_usec / 1.e3;
-    long micros = p->tv_usec - ms * 1.e3;
-
-    //  printf("%ld sec %ld usec\n", p->tv_sec, p->tv_usec);
+    long s = p->tv_sec % 60; // seconds left over after removing whole minutes.
+    long ms = p->tv_nsec / 1000000;
+    long micros = (p->tv_nsec / 1000) % 1000;
     printf("%ld:%ld:%ld:%ld\n", m, s, ms, micros);
 }
 
 void perf_printmicro(const perf_t *p)
 {
-    printf("%le\n", p->tv_usec + (p->tv_sec * 1.e6));
+    /* total duration in microseconds: 1 s = 1e6 us, 1 ns = 1e-3 us */
+    printf("%le\n", p->tv_sec * 1.e6 + p->tv_nsec * 1.e-3);
 }
 
 double perf_mflops(const perf_t *p, const double nb_op)
 {
-    return nb_op / (p->tv_sec * 1.e6 + p->tv_usec);
+    // return nb_op / (p->tv_sec * 1.e6 + p->tv_usec);
+    return (nb_op / ((p->tv_sec + (p->tv_nsec * 1e-9))*1e6));
 }
 
 double perf_gflops(const perf_t *p, const double nb_op)
 {
-    return (nb_op / (p->tv_sec * 1.e6 + p->tv_usec)) * 1.e-3;
+    // return (nb_op / (p->tv_sec * 1.e6 + p->tv_usec)) * 1.e-3;
+    return (nb_op / ((p->tv_sec + (p->tv_nsec * 1e-9))*1e9));
 }
 
 #if defined(ENABLE_CUDA)

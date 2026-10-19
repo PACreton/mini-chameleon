@@ -13,6 +13,7 @@ set(TESTINGS_SRCS
   )
 
 set(TESTINGS
+  check_affiche.c
   check_ddot.c
   check_dgemm.c
   check_dgetrf.c

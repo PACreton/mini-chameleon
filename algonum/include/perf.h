@@ -16,13 +16,14 @@
 #ifndef _perf_h_
 #define _perf_h_
 
-#include <sys/time.h>
+// #include <sys/time.h>
+#include <time.h>
 
 #ifdef __cplusplus
 extern "C" {            /* Assume C declarations for C++ */
 #endif /* __cplusplus */
 
-typedef struct timeval perf_t;
+typedef struct timespec perf_t;
 
 /**
  * @brief Return the perf_t structure at an instant t.
