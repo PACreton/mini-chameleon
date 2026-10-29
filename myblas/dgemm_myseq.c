@@ -1,16 +1,36 @@
 #include "myblas.h"
 
+#define LOOP_ORDERS 4
+
 // Exemple of ways to add additionnal parameters to your kernel
 // See the registration function to change its value
 static int dgemm_seq_block_size = -1;
 
+static void c_beta_init_helper(const int M, const int N, const double beta, const int ldc, double * C)
+{
+    // scale C once per element, column by column (stride 1)
+    if (beta != 1 && beta != 0)
+    {
+        for (int j = 0; j < N; j++)
+            for (int i = 0; i < M; i++)
+                C[j * ldc + i] *= beta;
+    } else if (beta == 0)
+    {
+        for (int j = 0; j < N; j++)
+            for (int i = 0; i < M; i++)
+                C[j * ldc + i] = 0;
+    }
+} 
 
-int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+
+// ijk (theoretically third fastest, striding on A + dependencies on C in innermost loop + striding on C by ldc each j)
+int dgemm_myseq1( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
                const int K, const double alpha, const double *A,
                const int lda, const double *B, const int ldb,
                const double beta, double *C, const int ldc )
 {
+    c_beta_init_helper(M, N, beta, ldc, C);
     if (transA == CblasNoTrans)
     {
         if (transB == CblasNoTrans)
@@ -19,7 +39,6 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
             {
                 for(int j = 0; j < N; j++)
                 {
-                    C[j * ldc + i] = beta * C[j * ldc + i];
                     for(int k = 0; k < K; k++)
                     {
                         C[j * ldc + i] += alpha * A[k * lda + i] * B[j * ldb + k]; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
@@ -33,7 +52,6 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
             {
                 for(int j = 0; j < N; j++)
                 {
-                    C[j * ldc + i] = beta * C[j * ldc + i];
                     for(int k = 0; k < K; k++)
                     {
                         C[j * ldc + i] += alpha * A[k * lda + i] * B[k * ldb + j]; // here K and N are inverted for B.
@@ -49,7 +67,6 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
             {
                 for(int j = 0; j < N; j++)
                 {
-                    C[j * ldc + i] = beta * C[j * ldc + i];
                     for(int k = 0; k < K; k++)
                     {
                         C[j * ldc + i] += alpha * A[i * lda + k] * B[j * ldb + k]; // here M and K are inversed for A.
@@ -64,7 +81,75 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
             {
                 for(int j = 0; j < N; j++)
                 {
-                    C[j * ldc + i] = beta * C[j * ldc + i];
+                    for(int k = 0; k < K; k++)
+                    {
+                        C[j * ldc + i] += alpha * A[i * lda + k] * B[k * ldb + j]; // M and K are inverted for A, K and N are inverted for B.
+                    }
+                }
+            }
+        }
+    }
+    return ALGONUM_SUCCESS;
+}
+
+// jik (theoretically second fastest, same as ijk, but stride 1 on C each j, directly next element)
+int dgemm_myseq2( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *A,
+               const int lda, const double *B, const int ldb,
+               const double beta, double *C, const int ldc )
+{
+    c_beta_init_helper(M, N, beta, ldc, C);
+    if (transA == CblasNoTrans)
+    {
+        if (transB == CblasNoTrans)
+        {  // case 1, where A and B are not transposed
+            for(int j = 0; j < N; j++)
+            {
+                for(int i = 0; i < M; i++)
+                {
+                    for(int k = 0; k < K; k++)
+                    {
+                        C[j * ldc + i] += alpha * A[k * lda + i] * B[j * ldb + k]; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                    }
+                }
+            }
+        } 
+        else if (transB == CblasTrans)
+        {   // case 2, where B only is transposed
+            for(int j = 0; j < N; j++)
+            {
+                for(int i = 0; i < M; i++)
+                {
+                    for(int k = 0; k < K; k++)
+                    {
+                        C[j * ldc + i] += alpha * A[k * lda + i] * B[k * ldb + j]; // here K and N are inverted for B.
+                    }
+                }
+            }
+        }
+    } else if (transA == CblasTrans)
+    {
+        if (transB == CblasNoTrans)
+        {   // case 3 where A is transposed and B is not.
+            for(int j = 0; j < N; j++)
+            {
+                for(int i = 0; i < M; i++)
+                {
+                    for(int k = 0; k < K; k++)
+                    {
+                        C[j * ldc + i] += alpha * A[i * lda + k] * B[j * ldb + k]; // here M and K are inversed for A.
+                    }
+                }
+            }
+        } 
+        else if (transB == CblasTrans)
+        {
+            // case 4, both are transposed.
+            for(int j = 0; j < N; j++)
+            {
+                for(int i = 0; i < M; i++)
+                {
                     for(int k = 0; k < K; k++)
                     {
                         C[j * ldc + i] += alpha * A[i * lda + k] * B[k * ldb + j]; // M and K are inverted for A, K and N are inverted for B.
@@ -77,12 +162,151 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
 }
 
 
+// kij (theoretically slowest, striding on C and B, but the C's in innermost are independant so will see)
+int dgemm_myseq3( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *A,
+               const int lda, const double *B, const int ldb,
+               const double beta, double *C, const int ldc )
+{
+    c_beta_init_helper(M, N, beta, ldc, C);
+
+    if (transA == CblasNoTrans)
+    {
+        if (transB == CblasNoTrans)
+        {  // case 1, where A and B are not transposed
+            for(int k = 0; k < K; k++)
+            {
+                for(int i = 0; i < M; i++)
+                {
+                    for(int j = 0; j < N; j++)
+                    {
+                        C[j * ldc + i] += alpha * A[k * lda + i] * B[j * ldb + k]; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                    }
+                }
+            }
+        } 
+        else if (transB == CblasTrans)
+        {   // case 2, where B only is transposed
+            for(int k = 0; k < K; k++)
+            {
+                for(int i = 0; i < M; i++)
+                {
+                    for(int j = 0; j < N; j++)
+                    {
+                        C[j * ldc + i] += alpha * A[k * lda + i] * B[k * ldb + j]; // here K and N are inverted for B.
+                    }
+                }
+            }
+        }
+    } else if (transA == CblasTrans)
+    {
+        if (transB == CblasNoTrans)
+        {   // case 3 where A is transposed and B is not.
+            for(int k = 0; k < K; k++)
+            {
+                for(int i = 0; i < M; i++)
+                {
+                    for(int j = 0; j < N; j++)
+                    {
+                        C[j * ldc + i] += alpha * A[i * lda + k] * B[j * ldb + k]; // here M and K are inversed for A.
+                    }
+                }
+            }
+        } 
+        else if (transB == CblasTrans)
+        {
+            // case 4, both are transposed.
+            for(int k = 0; k < K; k++)
+            {
+                for(int i = 0; i < M; i++)
+                {
+                    for(int j = 0; j < N; j++)
+                    {
+                        C[j * ldc + i] += alpha * A[i * lda + k] * B[k * ldb + j]; // M and K are inverted for A, K and N are inverted for B.
+                    }
+                }
+            }
+        }
+    }
+    return ALGONUM_SUCCESS;
+}
+
+// jki (theoretically fastest, no innermost loop dependencies on C, C and A of strides 1, and B reused then stride 1 on k loop)
+int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *A,
+               const int lda, const double *B, const int ldb,
+               const double beta, double *C, const int ldc )
+{
+    c_beta_init_helper(M, N, beta, ldc, C);
+    if (transA == CblasNoTrans)
+    {
+        if (transB == CblasNoTrans)
+        {  // case 1, where A and B are not transposed
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    for(int i = 0; i < M; i++)
+                    {
+                        C[j * ldc + i] += alpha * A[k * lda + i] * B[j * ldb + k]; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                    }
+                }
+            }
+        } 
+        else if (transB == CblasTrans)
+        {   // case 2, where B only is transposed
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    for(int i = 0; i < M; i++)
+                    {
+                        C[j * ldc + i] += alpha * A[k * lda + i] * B[k * ldb + j]; // here K and N are inverted for B.
+                    }
+                }
+            }
+        }
+    } else if (transA == CblasTrans)
+    {
+        if (transB == CblasNoTrans)
+        {   // case 3 where A is transposed and B is not.
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    for(int i = 0; i < M; i++)
+                    {
+                        C[j * ldc + i] += alpha * A[i * lda + k] * B[j * ldb + k]; // here M and K are inversed for A.
+                    }
+                }
+            }
+        } 
+        else if (transB == CblasTrans)
+        {
+            // case 4, both are transposed.
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    for(int i = 0; i < M; i++)
+                    {
+                        C[j * ldc + i] += alpha * A[i * lda + k] * B[k * ldb + j]; // M and K are inverted for A, K and N are inverted for B.
+                    }
+                }
+            }
+        }
+    }
+    return ALGONUM_SUCCESS;
+}
+
 
 /* To make sure we use the right prototype */
-static dgemm_fct_t valid_dgemm_seq __attribute__ ((unused)) = dgemm_myseq;
+static dgemm_fct_t valid_dgemm_seq[LOOP_ORDERS] __attribute__ ((unused)) = {dgemm_myseq1, dgemm_myseq2, dgemm_myseq3, dgemm_myseq4};
 
 /* Declare the variable that will store the information about this version */
-fct_list_t fct_dgemm_myseq;
+fct_list_t fct_dgemm_myseq[LOOP_ORDERS];
 
 /**
  * @brief Registration function
@@ -91,16 +315,24 @@ void dgemm_myseq_init( void ) __attribute__( ( constructor ) );
 void
 dgemm_myseq_init( void )
 {
-    fct_dgemm_myseq.mpi    = 0;
-    fct_dgemm_myseq.tiled  = 0;
-    fct_dgemm_myseq.starpu = 0;
-    fct_dgemm_myseq.name   = "myseq";
-    fct_dgemm_myseq.helper = "Our Sequential version of DGEMM";
-    fct_dgemm_myseq.fctptr = dgemm_myseq;
-    fct_dgemm_myseq.next   = NULL;
+    static char names[LOOP_ORDERS][16] = { "myseq_ijk", "myseq_jik",
+                                           "myseq_kij", "myseq_jki" };
+    static char helpers[LOOP_ORDERS][64] = {
+        "Sequential DGEMM, loop order (i,j,k)",
+        "Sequential DGEMM, loop order (j,i,k)",
+        "Sequential DGEMM, loop order (k,i,j)",
+        "Sequential DGEMM, loop order (j,k,i)" };
 
-    register_fct( &fct_dgemm_myseq, ALGO_GEMM );
-
+    for ( int i = 0; i < LOOP_ORDERS; i++ ) {
+        fct_dgemm_myseq[i].mpi    = 0;
+        fct_dgemm_myseq[i].tiled  = 0;
+        fct_dgemm_myseq[i].starpu = 0;
+        fct_dgemm_myseq[i].name   = names[i];
+        fct_dgemm_myseq[i].helper = helpers[i];
+        fct_dgemm_myseq[i].fctptr = valid_dgemm_seq[i];
+        fct_dgemm_myseq[i].next   = NULL;
+        register_fct( &fct_dgemm_myseq[i], ALGO_GEMM );
+    }
     /* Read the value of dgemm_block_size */
     dgemm_seq_block_size = myblas_getenv_value_int( "BLOCKSIZE", 32 );
 }
