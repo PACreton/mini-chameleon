@@ -25,6 +25,7 @@ set( DGEMM_srcs
   dgemm_omp.c
   dgemm_tiled_omp.c
   dgemm_tiled_mpi.c
+  dgemm_myseq.c
   # ADD HERE: your additional dgemm implementation
   #  dgemm_xxx.c
 )
