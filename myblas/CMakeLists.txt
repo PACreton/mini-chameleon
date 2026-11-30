@@ -80,9 +80,12 @@ if ( ENABLE_MIPP )
 endif()
 
 if ( ENABLE_CUDA )
+  enable_language(CUDA)
+  set(CMAKE_CUDA_ARCHITECTURES native)
   list( APPEND myblas_srcs
     dgemm_cublas.c
     dgemm_cuda.c
+    dgemm_cuda.cu
     dgetrf_cuda.c
     )
 endif()

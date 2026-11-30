@@ -15,24 +15,16 @@
 #include "myblas.h"
 #include <string.h>
 
+extern void dgemm_wrapper();
+
 int dgemm_cuda  ( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
                const int K, const double alpha, const double *A,
                const int lda, const double *B, const int ldb,
                const double beta, double *C, const int ldc )
 {
-    if ( transA == CblasNoTrans ) {
-        if ( transB == CblasNoTrans ) {
-            return ALGONUM_NOT_IMPLEMENTED;
-        }
-        else {
-            return ALGONUM_NOT_IMPLEMENTED;
-        }
-    }
-    else {
-        return ALGONUM_NOT_IMPLEMENTED;
-    }
-
+    dgemm_wrapper();
+    cudaDeviceSynchronize();
     return ALGONUM_SUCCESS;
 }
 
