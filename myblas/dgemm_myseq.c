@@ -6,9 +6,9 @@
 // See the registration function to change its value
 
 // blocks for matrix A, M x K.
-static int dgemm_seq_block_size_Mb = -1;
-static int dgemm_seq_block_size_Kb = -1;
-static int dgemm_seq_block_size_Nb = 1;
+static int MB = -1;
+static int KB = -1;
+static int NB = 1;
 
 static inline void c_beta_init_helper(const int M, const int N, const double beta, const int ldc, double * C)
 {
@@ -310,7 +310,65 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
     return ALGONUM_SUCCESS;
 }
 
+static inline int imin(int a, int b) { return a < b ? a : b; }
 
+static inline void 
+compute_block_dgemm(const int mb, const int nb, const int kb,
+                    const double alpha,
+                    const double *restrict A, const int rsA, const int csA,
+                    const double *restrict B, const int rsB, const int csB,
+                          double *restrict C, const int ldc)
+{
+    for(int j = 0; j < nb; j++)
+    {
+        for(int k = 0; k < kb; k++)
+        {
+            double bval = alpha * B[j * csB + k * rsB];
+            if (rsA == 1) // A pas transposer
+            {
+                for(int i = 0 ; i < mb; i++)
+                    C[j * ldc + i] += A[k * csA + i] * bval; // pas constant donc tres facilement vectorisable.
+            } else 
+            {
+                for(int i = 0; i < mb; i++)
+                    C[j * ldc + i] += A[i * rsA + k] * bval; // pas de lda, lent.
+            }
+        }
+    }
+}
+
+
+int dgemm_blocked( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
+{
+    c_beta_init_helper(M, N, beta, ldc, C);
+    int rsA = (transA == CblasNoTrans) ? 1 : lda;
+    int csA = (transA == CblasNoTrans) ? lda : 1;
+    int rsB = (transB == CblasNoTrans) ? 1 : ldb;
+    int csB = (transB == CblasNoTrans) ? ldb : 1;
+    for(int jj = 0; jj < N; jj += NB)
+    {
+        int nb = imin(NB, N - jj);
+        for(int kk = 0; kk < K; kk += KB)
+        {
+            int kb = imin(KB, K - kk);
+            for(int ii = 0; ii < M; ii += MB)
+            {
+                int mb = imin(MB, M - ii);
+                compute_block_dgemm(mb, nb, kb, alpha,
+                                    A + kk * csA + ii * rsA, rsA, csA, // debut du bloc op(A)(ii, kk) = A[kk * lda + ii] ou A[ii * lda + kk]
+                                    B + jj * csB + kk * rsB, rsB, csB, // debut du block op(B)(kk, jj) = B[jj * ldb + kk] ou B[kk * ldb + jj]
+                                    C + jj * ldc + ii, ldc);
+            }
+        }
+    }
+
+    
+    return ALGONUM_SUCCESS;
+}
 
 
 int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
@@ -319,8 +377,8 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                const int lda, const double *restrict B, const int ldb,
                const double beta, double *C, const int ldc )
 {
-    dgemm_myseq4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version scalaire.
-    // dgemm_blocked(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version blocker.
+    // dgemm_myseq4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version scalaire.
+    dgemm_blocked(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version blocker.
 }
 
 
@@ -370,9 +428,12 @@ dgemm_myseq_init( void )
     
 
     /* Read the value of dgemm_block_size */
-    dgemm_seq_block_size_Mb = myblas_getenv_value_int( "BLOCKSIZE_MB", 32 );
-    dgemm_seq_block_size_Kb = myblas_getenv_value_int( "BLOCKSIZE_KB", 32 );
-    dgemm_seq_block_size_Nb = myblas_getenv_value_int( "BLOCKSIZE_NB", 32 );
+    MB = myblas_getenv_value_int( "BLOCKSIZE_MB", 32 );
+    if (MB < 1 ) MB = 1;
+    KB = myblas_getenv_value_int( "BLOCKSIZE_KB", 32 );
+    if (KB < 1 ) KB = 1;
+    NB = myblas_getenv_value_int( "BLOCKSIZE_NB", 32 );
+    if (NB < 1 ) NB = 1;
     // dgemm_seq_block_size_Nb = 100;
 
 
