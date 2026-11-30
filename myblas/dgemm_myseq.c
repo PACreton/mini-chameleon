@@ -239,9 +239,9 @@ int dgemm_myseq3( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
 // jki (theoretically fastest, no innermost loop dependencies on C, C and A of strides 1, and B reused then stride 1 on k loop)
 int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
-               const int K, const double alpha, const double *A,
+               const int K, const double alpha, const double *restrict A,
                const int lda, const double *restrict B, const int ldb,
-               const double beta, double *C, const int ldc )
+               const double beta, double *restrict C, const int ldc )
 {
     c_beta_init_helper(M, N, beta, ldc, C);
     if (transA == CblasNoTrans)
@@ -255,7 +255,7 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                     double bval = alpha * B[j * ldb + k];
                     for(int i = 0; i < M; i++)
                     {
-                        C[j * ldc + i] += A[k * lda + i] * bval;; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                        C[j * ldc + i] += A[k * lda + i] * bval; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
                     }
                 }
             }
@@ -280,13 +280,14 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
         {   // case 3 where A is transposed and B is not.
             for(int j = 0; j < N; j++)
             {
-                for(int k = 0; k < K; k++)
+                for(int i = 0; i < M; i++)
                 {
-                    double bval = alpha * B[j * ldb + k];
-                    for(int i = 0; i < M; i++)
+                    double acc = 0;
+                    for(int k = 0; k < K; k++)    
                     {
-                        C[j * ldc + i] += A[i * lda + k] * bval; // here M and K are inversed for A.
+                        acc += A[i * lda + k] * B[j * ldb + k];
                     }
+                    C[j * ldc + i] += alpha * acc ; // here M and K are inversed for A.
                 }
             }
         } 
@@ -310,73 +311,6 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
 }
 
 
-static int inline dgemm_compute_tile(const int M, const int N, const int K, const double alpha,
-                                     const double *blockA, const int lda, const double *restrict blockB, const int ldb,
-                                     double *blockC, const int ldc)
-{
-    int remainder_loop = (dgemm_seq_block_size_Mb % 4 != 0) ? dgemm_seq_block_size_Mb % 4 : 0;
-    // int end_i, end_j, end_k; // to compute based on what's remaining
-    // loop supposant que les block sont mutliple de taille de la matrice, donc jamais de remainder.
-    for(int j = 0; j < dgemm_seq_block_size_Nb; j++)
-    {
-        for(int k = 0; k < dgemm_seq_block_size_Kb; k++)
-        {
-            double bval = alpha * blockB[j * ldb + k];
-            for(int i = 0; i < dgemm_seq_block_size_Mb; i+=4)
-            {
-                blockC[j * ldc + i] += blockA[k * lda + i] * bval;
-                blockC[j * ldc + (i+1)] += blockA[k * lda + (i+1)] *bval;
-                blockC[j * ldc + (i+2)] += blockA[k * lda + (i+2)] *bval;
-                blockC[j * ldc + (i+3)] += blockA[k * lda + (i+3)] *bval;
-            }
-            for(int i = dgemm_seq_block_size_Mb - remainder_loop; i < dgemm_seq_block_size_Mb; i++)
-            {
-                blockC[j * ldc + i] += blockA[k * lda + i] * bval;
-            }
-        }
-    }
-    return ALGONUM_SUCCESS;
-}
-
-
-int dgemm_blocked(CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
-               CBLAS_TRANSPOSE transB, const int M, const int N,
-               const int K, const double alpha, const double *A,
-               const int lda, const double *restrict B, const int ldb,
-               const double beta, double *C, const int ldc )
-{
-    c_beta_init_helper(M, N, beta, ldc, C); // keeping it like this for now.
-    if (transA == CblasNoTrans)
-    {
-        if (transB == CblasNoTrans) // case 0
-        {
-            for(int nb = 0; nb < N; nb += dgemm_seq_block_size_Nb){
-            // on suppose pour le moment que nombre de block multiple de M , N, K.
-                for(int kb = 0; kb < K; kb += dgemm_seq_block_size_Kb)
-                {
-                    for(int mb = 0; mb < M; mb += dgemm_seq_block_size_Mb)
-                    {
-                        dgemm_compute_tile(M, N, K, alpha, &A[kb * lda + mb], lda, &B[nb * ldb + kb], ldb,
-                        &C[nb * ldc + mb], ldc);
-                    }
-                }
-            }
-        } else // case 1
-        {
-            // TODO
-        }
-    } else 
-    {
-        if (transB == CblasNoTrans) // case 2
-        {
-            // TODO
-        } else 
-        { // case 3
-            // TODO
-        }
-    }
-    return ALGONUM_SUCCESS;
-}
 
 
 int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
@@ -385,8 +319,8 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                const int lda, const double *restrict B, const int ldb,
                const double beta, double *C, const int ldc )
 {
-    // dgemm_myseq4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version scalaire.
-    dgemm_blocked(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version blocker.
+    dgemm_myseq4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version scalaire.
+    // dgemm_blocked(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version blocker.
 }
 
 
