@@ -99,6 +99,23 @@ int dgetrf_tiled_omp( CBLAS_LAYOUT layout,
 int dgetrf_tiled_starpu( CBLAS_LAYOUT layout,
                          int M, int N, int b, double **A );
 
+void dtrsm_(char *side, char *uplo, char *transa, char *diag, int *m, int *n, double *alpha, double *A, int *lda, double *B, int *ldb);
+
+inline void dtrsm(char side, char uplo, char transa, char diag, int m, int n, double alpha, double *A, int lda, double *B, int ldb) {
+    dtrsm_(&side, &uplo, &transa, &diag, &m, &n, &alpha, A, &lda, B, &ldb);
+}
+
+inline void print_matrix(double *A, int M, int N, int lda) {
+    printf("Matrix A %d,%d:\n", M, N);
+    for (int i = 0; i < M; i++) {
+        for (int j = 0; j <N; j++) {
+            printf("%+10f ", A[lda * j + i]);
+        }
+
+        printf("\n");
+    }
+}
+
 #ifdef __cplusplus
 }
 #endif
