@@ -19,8 +19,6 @@
 #include "myblas.h"
 #include <string.h>
 
-/* Same as get_cublas_trans() from algonum_int.h, which cannot be included
- * here: it redeclares dgemm_seq/dgemm_omp incompatibly with myblas.h. */
 static inline cublasOperation_t
 get_cublas_trans( CBLAS_TRANSPOSE trans )
 {
