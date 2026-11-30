@@ -56,6 +56,9 @@ set( CMAKE_BUILD_WITH_INSTALL_RPATH FALSE )
 # Build shared libraries
 set( BUILD_SHARED_LIBS ON )
 
+# Allow compiler to specifically optimise for our architechture
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -march=haswell")
+
 # Check that the submodule exists and is up to date
 # -------------------------------------------------
 find_package(Git QUIET)
