@@ -1,4 +1,5 @@
 #include "myblas.h"
+#include "immintrin.h"
 
 #define LOOP_ORDERS 4
 
@@ -27,7 +28,7 @@ static inline void c_beta_init_helper(const int M, const int N, const double bet
 } 
 
 
-// ijk (theoretically third fastest, striding on A + dependencies on C in innermost loop + striding on C by ldc each j)
+// ijk
 int dgemm_myseq1( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
                const int K, const double alpha, const double *A,
@@ -96,7 +97,7 @@ int dgemm_myseq1( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
     return ALGONUM_SUCCESS;
 }
 
-// jik (theoretically second fastest, same as ijk, but stride 1 on C each j, directly next element)
+// jik
 int dgemm_myseq2( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
                const int K, const double alpha, const double *A,
@@ -166,7 +167,7 @@ int dgemm_myseq2( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
 }
 
 
-// kij (theoretically slowest, striding on C and B, but the C's in innermost are independant so will see)
+// kij 
 int dgemm_myseq3( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
                const int K, const double alpha, const double *A,
@@ -236,7 +237,7 @@ int dgemm_myseq3( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
     return ALGONUM_SUCCESS;
 }
 
-// jki (theoretically fastest, no innermost loop dependencies on C, C and A of strides 1, and B reused then stride 1 on k loop)
+// jki
 int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
                const int K, const double alpha, const double *restrict A,
@@ -252,11 +253,26 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
             {
                 for(int k = 0; k < K; k++)
                 {
-                    double bval = alpha * B[j * ldb + k];
+                    register double bval = alpha * B[j * ldb + k];
                     for(int i = 0; i < M; i++)
                     {
-                        C[j * ldc + i] += A[k * lda + i] * bval; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                        C[j * ldc + i] += A[k * lda + i] * bval;
                     }
+                    // int i = 0;
+                    // register double bval = alpha * B[j * ldb + k];
+                    // __m256d vbval = _mm256_set1_pd(bval);
+                    // for(; i + 3 < M; i+=4)
+                    // {
+                    //     // C[j * ldc + i] += A[k * lda + i] * bval; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                    //     __m256d a = _mm256_loadu_pd(&A[k * lda + i]);
+                    //     __m256d c = _mm256_loadu_pd(&C[j * ldc + i]);
+                    //     c = _mm256_fmadd_pd(a, vbval, c);
+                    //     _mm256_storeu_pd(&C[j * ldc + i], c);
+                    // }
+                    // for(; i < M; i++)
+                    // {
+                    //     C[j * ldc + i] += A[k * lda + i] * bval;
+                    // }
                 }
             }
         } 
@@ -309,6 +325,168 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
     }
     return ALGONUM_SUCCESS;
 }
+
+int dgemm_vseq_naive( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
+{
+    c_beta_init_helper(M, N, beta, ldc, C);
+    if (transA == CblasNoTrans)
+    {
+        if (transB == CblasNoTrans)
+        {  // case 1, where A and B are not transposed
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    int i = 0;
+                    register double bval = alpha * B[j * ldb + k];
+                    __m256d vbval = _mm256_set1_pd(bval);
+                    for(; i + 3 < M; i+=4)
+                    {
+                        // C[j * ldc + i] += A[k * lda + i] * bval; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                        __m256d a = _mm256_loadu_pd(&A[k * lda + i]);
+                        __m256d c = _mm256_loadu_pd(&C[j * ldc + i]);
+                        c = _mm256_fmadd_pd(a, vbval, c);
+                        _mm256_storeu_pd(&C[j * ldc + i], c);
+                    }
+                    for(; i < M; i++)
+                    {
+                        C[j * ldc + i] += A[k * lda + i] * bval;
+                    }
+                }
+            }
+            return ALGONUM_SUCCESS;
+        } else 
+        {
+            return ALGONUM_NOT_IMPLEMENTED;
+        }
+    }
+    return ALGONUM_NOT_IMPLEMENTED;
+}
+
+
+// micro-kernel pour config 3x4
+static inline void micro_dgemm_12x4(const int i, const int j, const double alpha, const int K,
+                                    const double *A, const int lda, const double *B, const int ldb, 
+                                    double *C, const int ldc)
+{
+    __m256d b;
+    __m256d valpha = _mm256_set1_pd(alpha);
+    // load des 12 accumulateur
+    __m256d c0 = _mm256_loadu_pd(&C[j * ldc + i]);
+    __m256d c1 = _mm256_loadu_pd(&C[j * ldc + (i+4)]);
+    __m256d c2 = _mm256_loadu_pd(&C[j * ldc + (i+8)]);
+
+    __m256d c3 = _mm256_loadu_pd(&C[(j+1) * ldc + i]);
+    __m256d c4 = _mm256_loadu_pd(&C[(j+1) * ldc + (i+4)]);
+    __m256d c5 = _mm256_loadu_pd(&C[(j+1) * ldc + (i+8)]);
+
+    __m256d c6 = _mm256_loadu_pd(&C[(j+2) * ldc + i]);
+    __m256d c7 = _mm256_loadu_pd(&C[(j+2) * ldc + (i+4)]);
+    __m256d c8 = _mm256_loadu_pd(&C[(j+2) * ldc + (i+8)]);
+
+    __m256d c9 = _mm256_loadu_pd(&C[(j+3) * ldc + i]);
+    __m256d c10 = _mm256_loadu_pd(&C[(j+3) * ldc + (i+4)]);
+    __m256d c11 = _mm256_loadu_pd(&C[(j+3) * ldc + (i+8)]);
+    for(int k = 0; k < K; k++)
+    {
+        // chargement des 3 vecteur de A.
+        __m256d a0 = _mm256_loadu_pd(&A[k * lda + i]);
+        __m256d a1 = _mm256_loadu_pd(&A[k * lda + (i+4)]);
+        __m256d a2 = _mm256_loadu_pd(&A[k * lda + (i+8)]);
+
+        // premier broadcast de B
+        b = _mm256_set1_pd(B[j * ldb + k]);
+        b = _mm256_mul_pd(valpha, b);
+        // mes FMA sur cette valeur de B
+        c0 = _mm256_fmadd_pd(a0, b, c0);
+        c1 = _mm256_fmadd_pd(a1, b, c1);
+        c2 = _mm256_fmadd_pd(a2, b, c2);
+
+        // deuxieme broadcast de B
+        b = _mm256_set1_pd(B[(j+1) * ldb + k]);
+        b = _mm256_mul_pd(valpha, b);
+        // mes FMA sur cette valeur de B
+        c3 = _mm256_fmadd_pd(a0, b, c3);
+        c4 = _mm256_fmadd_pd(a1, b, c4);
+        c5 = _mm256_fmadd_pd(a2, b, c5);
+
+        // troisieme broadcast de B
+        b = _mm256_set1_pd(B[(j+2) * ldb + k]);
+        b = _mm256_mul_pd(valpha, b);
+        c6 = _mm256_fmadd_pd(a0, b, c6);
+        c7 = _mm256_fmadd_pd(a1, b, c7);
+        c8 = _mm256_fmadd_pd(a2, b, c8);
+
+        // quatrieme et dernier broadcast de B
+        b = _mm256_set1_pd(B[(j+3) * ldb + k]);
+        b = _mm256_mul_pd(valpha, b);
+        c9 = _mm256_fmadd_pd(a0, b, c9);
+        c10 = _mm256_fmadd_pd(a1, b, c10);
+        c11 = _mm256_fmadd_pd(a2, b, c11);
+    }
+    // store des accumulateurs
+    _mm256_storeu_pd(&C[j * ldc + i], c0);
+    _mm256_storeu_pd(&C[j * ldc + (i+4)], c1);
+    _mm256_storeu_pd(&C[j * ldc + (i+8)], c2);
+
+    _mm256_storeu_pd(&C[(j+1) * ldc + i], c3);
+    _mm256_storeu_pd(&C[(j+1) * ldc + (i+4)], c4);
+    _mm256_storeu_pd(&C[(j+1) * ldc + (i+8)], c5);
+
+    _mm256_storeu_pd(&C[(j+2) * ldc + i], c6);
+    _mm256_storeu_pd(&C[(j+2) * ldc + (i+4)], c7);
+    _mm256_storeu_pd(&C[(j+2) * ldc + (i+8)], c8);
+
+    _mm256_storeu_pd(&C[(j+3) * ldc + i], c9);
+    _mm256_storeu_pd(&C[(j+3) * ldc + (i+4)], c10);
+    _mm256_storeu_pd(&C[(j+3) * ldc + (i+8)], c11);
+}
+
+// registre blocking, micro kernel de 12x4, donc 3 registre vect pour A, 1 pour B, et 12 pour C : 16 en total.
+int dgemm_conf12x4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
+{
+    c_beta_init_helper(M, N, beta, ldc, C);
+    if (transA == CblasNoTrans)
+    {
+        if (transB == CblasNoTrans)
+        {  // case 1, where A and B are not transposed
+                // a chaque 
+            for(int j = 0; j < N; j+=4)
+            {
+                for(int i = 0; i < M; i+=12)
+                {
+                    /*
+                    ------------ Appelle au microkernel avec (i,j) ----------
+                        - chargement des accumulateurs de C
+                        - Loop sur k 0 -> K-1
+                            - chargement des vecteur de A
+                            - loop sur j 0 -> 3
+                                broadcast de B (les b_* sont le meme vecteur avec une valeur differente).
+                                - loop sur i 0 -> 2
+                                    FMA(a_i, c_ji, b_j), a_*, c_*, et b_* des vecteurs.
+                        - Store des accumulateurs dans C.
+                    
+                    */
+                    micro_dgemm_12x4(i, j, alpha, K, A, lda, B, ldb, C, ldc);
+                }
+            }
+            return ALGONUM_SUCCESS;
+        } else 
+        {
+            return ALGONUM_NOT_IMPLEMENTED;
+        }
+    }
+    return ALGONUM_NOT_IMPLEMENTED;
+}
+
 
 static inline int imin(int a, int b) { return a < b ? a : b; }
 
@@ -378,7 +556,9 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                const double beta, double *C, const int ldc )
 {
     // dgemm_myseq4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version scalaire.
-    dgemm_blocked(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version blocker.
+    // dgemm_vseq_naive(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+    // dgemm_blocked(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version blocker.
+    dgemm_conf12x4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
 }
 
 
