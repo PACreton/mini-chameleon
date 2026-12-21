@@ -13,6 +13,7 @@
 # -------------------------------------------
 set( DDOT_srcs
   ddot_seq.c
+  ddot_vendor.c
   # ADD HERE: your additional ddot implementation
   #  ddot_xxx.c
 )
