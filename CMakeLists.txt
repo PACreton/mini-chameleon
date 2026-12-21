@@ -11,7 +11,7 @@
 # You shoudl not have to modify it.
 #
 ###
-cmake_minimum_required (VERSION 3.3)
+cmake_minimum_required (VERSION 3.5 )
 project(myblas)
 
 ## # Disable in source directory build
