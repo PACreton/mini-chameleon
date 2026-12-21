@@ -2,13 +2,11 @@
 
 set -e
 
-BUILD_DIR="build/cremi-release-seq"
+BUILD_DIR="build/release-seq"
 
 cmake -S . -B "$BUILD_DIR" \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_STARPU=OFF \
-    -DENABLE_MPI=OFF \
-    -DENABLE_CUDA=OFF
+    -DENABLE_STARPU=ON
 
 cmake --build "$BUILD_DIR" -j "$(nproc)"
