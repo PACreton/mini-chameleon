@@ -15,10 +15,19 @@
 #include "myblas.h"
 #include <string.h>
 
+extern int dgetrf_cuda_wrapper(int M, int N, double *A, int lda);
+
 int
 dgetrf_cuda( CBLAS_LAYOUT layout, int M, int N, double *A, int lda )
 {
-    return ALGONUM_NOT_IMPLEMENTED;
+    if ( layout != CblasColMajor ) {
+           return ALGONUM_NOT_IMPLEMENTED;
+    }
+
+    if ( dgetrf_cuda_wrapper( M,N, A, lda) != 0 ) {
+        return ALGONUM_FAIL;
+    }
+    return ALGONUM_SUCCESS;
 }
 
 /* To make sure we use the right prototype */

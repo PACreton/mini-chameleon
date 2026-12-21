@@ -231,6 +231,7 @@ int testall_dgetrf_tiled( dplrnt_tiled_fct_t dplrnt,
  */
 int testone_dgetrf_cuda( dgetrf_fct_t dgetrf,
                          int M, int N, int check );
+int testall_dgetrf_cuda( dgetrf_fct_t tested_dgetrf );
 int testone_dgemm_cuda( dgemm_fct_t dgemm,
                         CBLAS_TRANSPOSE transA,
                         CBLAS_TRANSPOSE transB,

@@ -92,3 +92,60 @@ testone_dgetrf_cuda( dgetrf_fct_t dgetrf,
 
     return rc;
 }
+
+int
+testall_dgetrf_cuda( dgetrf_fct_t tested_dgetrf )
+{
+    int all_M[] = { 0, 5, 8, 17, 57 };
+    int all_N[] = { 0, 3, 5, 17, 64 };
+
+    int nb_M = sizeof( all_M ) / sizeof( int );
+    int nb_N = sizeof( all_N ) / sizeof( int );
+
+    int rc;
+    int im, in, m, n;
+    int nbfailed = 0;
+    int nbnotimplemented = 0;
+    int nbpassed = 0;
+    int nbtests = nb_M * nb_N;
+
+    for( im = 0; im < nb_M; im ++ ) {
+        m = all_M[im];
+        for( in = 0; in < nb_N; in ++ ) {
+            n = all_N[in];
+
+            rc = testone_dgetrf_cuda( tested_dgetrf, m, n, 1 );
+            if ( rc == ALGONUM_FAIL ) {
+                nbfailed++;
+            } else if ( rc == ALGONUM_NOT_IMPLEMENTED ) {
+                nbnotimplemented++;
+            }
+            nbpassed++;
+            printf("Test %4d / %4d\n", nbpassed, nbtests);
+        }
+    }
+
+    if ( nbnotimplemented > 0 ) {
+        printf( ALGONUM_COLOR_ORANGE
+                " Warning: %4d tests out of %d could not be assessed due to "
+                "non implemented variants\n" ALGONUM_COLOR_RESET,
+                nbnotimplemented, nbtests );
+    }
+    else {
+        printf( "All tested variants were implemented\n" );
+    }
+
+    if ( nbfailed > 0 ) {
+        printf( ALGONUM_COLOR_RED
+                "%4d tests failed out of %d\n" ALGONUM_COLOR_RESET,
+                nbfailed, nbtests - nbnotimplemented );
+    }
+    else {
+        if (nbtests != nbnotimplemented) {
+            printf( ALGONUM_COLOR_GREEN
+                    "\n Congratulations all %4d tests succeeded\n" ALGONUM_COLOR_RESET,
+                    nbtests - nbnotimplemented );
+        }
+    }
+    return nbfailed;
+}

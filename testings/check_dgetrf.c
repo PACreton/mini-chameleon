@@ -33,6 +33,11 @@ int main( int argc, char **argv )
         testall_dgetrf_tiled( tested_tiled_dplrnt,
                               options->fct->fctptr );
     }
+#if defined(ENABLE_CUDA)
+    else if ( options->fct->cuda ) {
+        testall_dgetrf_cuda( options->fct->fctptr );
+    }
+#endif
     else {
         testall_dgetrf( options->fct->fctptr );
     }

@@ -80,9 +80,12 @@ if ( ENABLE_MIPP )
 endif()
 
 if ( ENABLE_CUDA )
+  enable_language(CUDA)
+  set(CMAKE_CUDA_ARCHITECTURES native)
   list( APPEND myblas_srcs
     dgemm_cublas.c
     dgemm_cuda.c
+    dgetrf_cuda.cu
     dgetrf_cuda.c
     )
 endif()
@@ -132,4 +135,3 @@ install(TARGETS myblas
   RUNTIME DESTINATION bin
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib)
-

@@ -99,6 +99,9 @@ int dgetrf_tiled_omp( CBLAS_LAYOUT layout,
 int dgetrf_tiled_starpu( CBLAS_LAYOUT layout,
                          int M, int N, int b, double **A );
 
+int dgetrf_cuda(CBLAS_LAYOUT layout,
+                      int M, int N, double *A, int lda );
+
 #ifdef __cplusplus
 }
 #endif
