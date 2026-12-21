@@ -1,7 +1,6 @@
 #include "myblas.h"
 #include "immintrin.h"
 
-#define LOOP_ORDERS 4
 
 // Exemple of ways to add additionnal parameters to your kernel
 // See the registration function to change its value
@@ -258,21 +257,6 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                     {
                         C[j * ldc + i] += A[k * lda + i] * bval;
                     }
-                    // int i = 0;
-                    // register double bval = alpha * B[j * ldb + k];
-                    // __m256d vbval = _mm256_set1_pd(bval);
-                    // for(; i + 3 < M; i+=4)
-                    // {
-                    //     // C[j * ldc + i] += A[k * lda + i] * bval; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
-                    //     __m256d a = _mm256_loadu_pd(&A[k * lda + i]);
-                    //     __m256d c = _mm256_loadu_pd(&C[j * ldc + i]);
-                    //     c = _mm256_fmadd_pd(a, vbval, c);
-                    //     _mm256_storeu_pd(&C[j * ldc + i], c);
-                    // }
-                    // for(; i < M; i++)
-                    // {
-                    //     C[j * ldc + i] += A[k * lda + i] * bval;
-                    // }
                 }
             }
         } 
@@ -555,22 +539,13 @@ int dgemm_myseq( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                const int lda, const double *restrict B, const int ldb,
                const double beta, double *C, const int ldc )
 {
-    // dgemm_myseq4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version scalaire.
+    dgemm_myseq1(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version scalaire.
     // dgemm_vseq_naive(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
     // dgemm_blocked(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc); // version blocker.
-    dgemm_conf12x4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
+    // dgemm_conf12x4(layout, transA, transB, M, N, K, alpha, A, lda, B, ldb, beta, C, ldc);
 }
 
 
-/* To make sure we use the right prototype */
-
-// static dgemm_fct_t valid_dgemm_seq[LOOP_ORDERS] __attribute__ ((unused)) = {dgemm_myseq1, dgemm_myseq2, dgemm_myseq3, dgemm_myseq4};
-static dgemm_fct_t valid_dgemm_seq __attribute__ ((unused)) = dgemm_myseq;
-
-
-/* Declare the variable that will store the information about this version */
-// fct_list_t fct_dgemm_myseq[LOOP_ORDERS];
-fct_list_t fct_dgemm_myseq;
 
 /**
  * @brief Registration function
@@ -579,33 +554,49 @@ void dgemm_myseq_init( void ) __attribute__( ( constructor ) );
 void
 dgemm_myseq_init( void )
 {
-    fct_dgemm_myseq.mpi = 0;
-    fct_dgemm_myseq.tiled = 0;
-    fct_dgemm_myseq.starpu = 0;
-    fct_dgemm_myseq.name = "myseq";
-    fct_dgemm_myseq.helper = "Sequential DGEMM";
-    fct_dgemm_myseq.fctptr = valid_dgemm_seq;
-    fct_dgemm_myseq.next = NULL;
-    register_fct(&fct_dgemm_myseq, ALGO_GEMM);
-    // static char names[LOOP_ORDERS][16] = { "myseq_ijk", "myseq_jik",
-                                        //    "myseq_kij", "myseq_jki"};
-    // static char helpers[LOOP_ORDERS][64] = {
-    //     "Sequential DGEMM, loop order (i,j,k)",
-    //     "Sequential DGEMM, loop order (j,i,k)",
-    //     "Sequential DGEMM, loop order (k,i,j)",
-    //     "Sequential DGEMM, loop order (j,k,i)" };
+    static fct_list_t versions[] = {
+        {
+            .name   = "myseq_ijk",
+            .helper = "Sequential DGEMM ijk",
+            .fctptr = dgemm_myseq1
+        },
+        {
+            .name   = "myseq_jik",
+            .helper = "Sequential DGEMM jik",
+            .fctptr = dgemm_myseq2
+        },
+        {
+            .name   = "myseq_kij",
+            .helper = "Sequential DGEMM kij",
+            .fctptr = dgemm_myseq3
+        },
+        {
+            .name   = "myseq_jki",
+            .helper = "Sequential DGEMM jki",
+            .fctptr = dgemm_myseq4
+        },
+        {
+            .name   = "myseq_avx",
+            .helper = "Sequential DGEMM naive AVX2",
+            .fctptr = dgemm_vseq_naive
+        },
+        {
+            .name   = "myseq_12x4",
+            .helper = "Sequential DGEMM register blocking 12x4",
+            .fctptr = dgemm_conf12x4
+        },
+        {
+            .name   = "myseq_blocked",
+            .helper = "Sequential DGEMM cache blocking",
+            .fctptr = dgemm_blocked
+        }
+    };
 
-    // for ( int i = 0; i < LOOP_ORDERS; i++ ) {
-    //     fct_dgemm_myseq[i].mpi    = 0;
-    //     fct_dgemm_myseq[i].tiled  = 0;
-    //     fct_dgemm_myseq[i].starpu = 0;
-    //     fct_dgemm_myseq[i].name   = names[i];
-    //     fct_dgemm_myseq[i].helper = helpers[i];
-    //     fct_dgemm_myseq[i].fctptr = valid_dgemm_seq[i];
-    //     fct_dgemm_myseq[i].next   = NULL;
-    //     register_fct( &fct_dgemm_myseq[i], ALGO_GEMM );
-    // }
-    
+    size_t count = sizeof(versions) / sizeof(versions[0]);
+
+    for (size_t i = 0; i < count; i++) {
+        register_fct(&versions[i], ALGO_GEMM);
+    }
 
     /* Read the value of dgemm_block_size */
     MB = myblas_getenv_value_int( "BLOCKSIZE_MB", 32 );

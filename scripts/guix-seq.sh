@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Depuis la racine du projet. Sans argument, ouvrir un shell interactif.
+
 set -eu
-if (( $# == 0 )); then # pas d'arguement en ligne de commande aux script, donc par defaut:
+
+if (( $# == 0 )); then
     set -- bash --norc
 fi
+
+export LC_ALL=C
+
 exec guix shell --container \
-    --preserve='^(OMP_|OPENBLAS_|MKL_|BLIS_|SLURM_|LC_ALL$)' \
-    -D mini-chameleon bash gcc-toolchain ncurses \
+    --preserve='^(OMP_|OPENBLAS_|MKL_|BLIS_|SLURM_|LC_ALL$|TERM$)' \
+    --symlink=/usr/bin/env=bin/env \
+    -D mini-chameleon bash gcc-toolchain ncurses coreutils \
     -- "$@"
