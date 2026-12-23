@@ -9,7 +9,7 @@ fi
 export LC_ALL=C
 
 exec guix shell --container \
-    --preserve='^(OMP_|OPENBLAS_|MKL_|BLIS_|SLURM_|LC_ALL$|TERM$)' \
+    --preserve='^(OMP_|OPENBLAS_|MKL_|BLIS_|SLURM_|BLOCKSIZE_|LC_ALL$|TERM$)' \
     --symlink=/usr/bin/env=bin/env \
     -D mini-chameleon bash gcc-toolchain ncurses coreutils \
     -- "$@"

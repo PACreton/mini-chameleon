@@ -1,10 +1,37 @@
 #!/usr/bin/env python3
-"""PlaFRIM (racine du projet) : python3 dgemm.py run --versions seq vendor --wrapper ./guix-seq.sh --default-sizes --name avx
-Mac : python3 dgemm.py fetch --name avx
-Recréer les figures localement : python3 dgemm.py plot --name avx
+# PYTHON_ARGCOMPLETE_OK
+"""Campagnes DGEMM. Seul plot requiert Matplotlib.
+
+Complétion facultative (Bash ou Zsh, depuis la racine du projet)
+  # Installer argcomplete dans le Python qui sert à lancer ce script.
+  python3 -m pip install argcomplete
+  # Pour Zsh uniquement si compdef n'est pas encore disponible
+  # autoload -Uz compinit && compinit
+  # Complétion limitée à un raccourci dgemm pour ce projet
+  dgemm() { python3 scripts/dgemm.py "$@"; }
+  eval "$(register-python-argcomplete dgemm)"
+  # Ou, pour python3 scripts/dgemm.py, activation globale de la session
+  eval "$(activate-global-python-argcomplete --dest -)"
+
+
+Sur le cluster depuis la racine du projet, dans une allocation Slurm
+  python3 scripts/dgemm.py run --versions seq vendor --sizes 128 256 --name essai
+  python3 scripts/dgemm.py run --versions vendor --M 128 256 --N 512 512 --K 256 512 --dry-run
+
+Sur la machine locale, après adaptation du chemin distant si nécessaire
+  python3 scripts/dgemm.py fetch --name essai --remote plafrim:proj-HPC/mini-chameleon
+  python3 scripts/dgemm.py plot --name essai --columns
+  python3 scripts/dgemm.py plot --name essai --kind line --x n --y mean --group version
+
+CSV déjà disponible sur la machine locale
+  python3 scripts/dgemm.py plot --csv dgemm.csv --x M N K --group version --values
+  python3 scripts/dgemm.py plot --csv dgemm.csv --x M --filter N=1024 --filter K=1024
 """
+import math
+import tempfile
 import argparse
 import csv
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -19,11 +46,32 @@ DEFAULT_SIZES = [24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256,
          1280, 1536, 1792, 2048]
 RATE = re.compile(r'([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?)\s*GFlops?(?:/s)?\b', re.I)
 CSV = "dgemm.csv"
+DEFAULT_OUT = Path.home() / "mini-chameleon" / "plots"
+TRANS = ("NN", "NT", "TN", "TT")
+REPORTED_TRANS = re.compile(
+    r"\btA\s*=\s*(?:Cblas)?(NoTrans|Trans|N|T)\b[^\n]*?"
+    r"\btB\s*=\s*(?:Cblas)?(NoTrans|Trans|N|T)\b", re.I)
+
+
+def trans_flags(case):
+    # perf_dgemm utilise deux interrupteurs indépendants, sans valeur.
+    return [flag for flag, op in zip(("-A", "-B"), case) if op == "T"]
+
+
+def check_trans(out, case, call, required):
+    actual = {(a[0] + b[0]).upper() for a, b in REPORTED_TRANS.findall(out)}
+    if not actual and not required:
+        return
+    if actual != {case}:
+        seen = ", ".join(sorted(actual)) or "tA/tB absents ou illisibles"
+        sys.exit(f"{shlex.join(call)}\nCas demandé {case}, sortie obtenue {seen}.\n{out}")
 
 
 BLAS = ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS")
+BLOCK_KEYS = ("BLOCKSIZE_MB", "BLOCKSIZE_KB", "BLOCKSIZE_NB")
 TRACK = ("OMP_NUM_THREADS", "OMP_PROC_BIND", "OMP_PLACES", "OMP_DYNAMIC",
-         *BLAS, "OMPI_MCA_pml", "OMPI_MCA_btl", "OMPI_MCA_mtl", "UCX_TLS", "FI_PROVIDER")
+         *BLAS, "OMPI_MCA_pml", "OMPI_MCA_btl", "OMPI_MCA_mtl", "UCX_TLS", "FI_PROVIDER",
+         *BLOCK_KEYS)
 PROBE = """
 import os, socket, sys, json
 exe = sys.argv[1]
@@ -96,8 +144,9 @@ def launch(a, threads):
 
 
 def cases(a):
-    if a.M:
-        yield 1, (a.M, a.N, a.K)
+    if a.M is not None:
+        for triplet in zip(a.M, a.N, a.K):
+            yield 1, triplet
     else:
         for size in a.sizes:
             for shape in a.shapes:
@@ -144,18 +193,21 @@ def bench(a):
         writer = csv.writer(f)
         writer.writerow(["host","n","M","N","K","version","mean","stdev","warmup",
                          "threads","cpus_per_task","nodes","ntasks","cpu_bind","mpi",
-                         "job","exe","wrapper","environment","explicit"] +
+                         "job","exe","wrapper","environment","explicit","transA","transB"] +
                         [f"run{i+1}" for i in range(a.iters)])
         for size, (m,n,k) in cases(a):
             for t, cmd, env, cpus, hosts, settings in configs:
-                for v in a.versions:
+                for case, v in product(a.trans or ["NN"], a.versions):
                     count = a.iters + a.warmup
                     call = cmd + [str(a.exe), "-v", v, "-i", str(count),
-                                  "-M", str(m), "-N", str(n), "-K", str(k)]
+                                  "-M", str(m), "-N", str(n), "-K", str(k), *trans_flags(case)]
                     if a.dry_run:
                         print(shlex.join(call))
                         continue
                     out = subprocess.check_output(call, text=True, env=env)
+                    if re.search(r"not[ _-]+implemented", out, re.I):
+                        sys.exit(f"{v} ne prend pas en charge le cas {case}.\n{out}")
+                    check_trans(out, case, call, required=a.trans is not None)
                     rates = [float(x.replace(",", ".")) for x in RATE.findall(out)]
                     if len(rates) != count or any(x <= 0 for x in rates) or "FAIL" in out:
                         sys.exit(f"{shlex.join(call)}\nAttendu : {count} mesures au total "
@@ -165,9 +217,9 @@ def bench(a):
                     writer.writerow([hosts,size,m,n,k,v,avg,statistics.stdev(values),
                                      warm[0] if len(warm)==1 else json.dumps(warm),
                                      t,cpus,a.nodes,a.ntasks,a.cpu_bind,a.mpi,
-                                     env["SLURM_JOB_ID"],a.exe,a.wrapper or "",json.dumps(settings),int(bool(a.M)),*values])
+                                     env["SLURM_JOB_ID"],a.exe,a.wrapper or "",json.dumps(settings),int(bool(a.M)),*case,*values])
                     f.flush()
-                    print(f"{v} {m}×{n}×{k} OMP={t} : {avg:.3f} GFLOP/s", flush=True)
+                    print(f"{v} {case} {m}×{n}×{k} OMP={t} : {avg:.3f} GFLOP/s", flush=True)
     if a.dry_run:
         return
     if a.name:
@@ -178,63 +230,497 @@ def bench(a):
     print(dest)
 
 
-def plot(folder):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    with (folder / CSV).open() as f:
-        rows = list(csv.DictReader(f))
-    panels = {}
-    first = rows[0]
-    explicit = first.get("explicit") == "1"
-    multi = len({r.get("threads","1") for r in rows}) > 1
-    for r in rows:
-        size = int(r["n"])
-        shape = tuple(int(r[key]) // size for key in "MNK")
-        t = r.get("threads","1")
-        key = (r["version"], t if multi and not explicit else "")
-        x = int(t) if explicit else size
-        panels.setdefault(shape,{}).setdefault(key,[]).append((x,float(r["mean"])))
-    cols = min(2,len(panels))
-    height = (len(panels)+cols-1)//cols
-    fig, axes = plt.subplots(height,cols,squeeze=False,figsize=(8 if cols==1 else 12,4*height+1),
-                             constrained_layout=True,sharey=True)
-    count = sum(k.startswith("run") for k in first)
-    omp = "variable" if multi else first.get("threads","1")
-    fig.suptitle(f"DGEMM · {first.get('ntasks',1)} tâche(s) · OMP={omp} · {count} mesures")
-    for ax,(shape,series) in zip(axes.flat,panels.items()):
-        title = " × ".join(str(x) if explicit else ("n" if x==1 else f"{x}n") for x in shape)
-        ax.set_title(title)
-        ticks = sorted({x for points in series.values() for x,_ in points})
-        for i,((v,t),points) in enumerate(series.items()):
-            x,y = zip(*sorted(points))
-            label = f"{v} · OMP={t}" if t else v
-            if len(ticks)==1:
-                ax.bar(i,y[0],label=label,hatch="//" if v=="vendor" else None)
-            else:
-                ax.plot(x,y,ls="--" if v=="vendor" else "-",marker="os^DvP"[i%6],
-                        ms=4,label=label)
-        if len(ticks)==1:
-            ax.set_xticks([])
-            if not explicit:
-                ax.set_xlabel(f"n = {ticks[0]}")
+# ----- Transfert : aucune dépendance à Matplotlib sur PlaFRIM -----
+
+
+def fetch_csv(args):
+    folder = args.out.expanduser() / (args.name or "")
+    folder.mkdir(parents=True, exist_ok=True)
+    source = args.remote.rstrip("/") + "/" + str(args.campaign / CSV)
+    target = folder / CSV
+    # Une copie interrompue ne doit pas écraser le dernier CSV complet.
+    with tempfile.TemporaryDirectory(dir=str(folder)) as tmp:
+        partial = Path(tmp) / CSV
+        subprocess.run(["scp", "--", source, str(partial)], check=True)
+        partial.replace(target)
+    print(target)
+
+
+# ----- Lecture et sélection des résultats locaux -----
+
+
+def read_results(path, filters):
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f, strict=True)
+        fields = reader.fieldnames or []
+        if not fields or len(fields) != len(set(fields)):
+            raise ValueError("En-tête CSV absent ou noms de colonnes en double.")
+        rows = list(reader)
+    if any(None in r or None in r.values() for r in rows):
+        raise ValueError("Une ligne du CSV ne contient pas le bon nombre de champs.")
+    if not rows:
+        raise ValueError("Le CSV ne contient aucune mesure.")
+    for expr in filters:
+        name, sep, values = expr.partition("=")
+        if not sep or name not in fields:
+            raise ValueError(f"Filtre invalide {expr!r}. Utiliser COL=V1,V2 et vérifier --columns.")
+        allowed = {v.strip() for v in values.split(",")}
+        rows = [r for r in rows if r[name] in allowed]
+        if not rows:
+            raise ValueError(f"Aucune mesure après le filtre {expr!r}.")
+    return fields, rows
+
+
+def number(value, field):
+    try:
+        x = float(value)
+        if math.isfinite(x):
+            return x
+    except ValueError:
+        pass
+    raise ValueError(f"{field} doit être numérique et fini. Valeur lue {value!r}.")
+
+
+def choose_axes(args, fields, rows):
+    """Les options explicites ont priorité sur les suggestions DGEMM."""
+    def varies(col):
+        return col in fields and any(r[col] != rows[0][col] for r in rows)
+
+    dims = [k for k in "MNK" if k in fields]
+    changing = [k for k in dims if varies(k)]
+    x = args.x
+    if not x:
+        if varies("n") and rows[0].get("explicit") != "1":
+            x = ["n"]
+        elif len(changing) == 1:
+            x = changing
+        elif not changing and varies("threads"):
+            x = ["threads"]
+        elif dims:
+            x = dims
         else:
-            ax.set_xscale("log",base=2)
-            step = max(1,(len(ticks)+6)//7)
-            shown = sorted(set(ticks[::step]+[ticks[-1]]))
-            ax.set_xticks(shown)
-            ax.set_xticklabels(shown,rotation=25)
-            ax.minorticks_off()
-            ax.set_xlabel("Threads OpenMP demandés" if explicit else "Taille de base n")
-        ax.grid(axis="y",alpha=.22)
-        ax.legend(frameon=False)
-    for ax in axes.flat[len(panels):]:
-        ax.remove()
-    axes[0,0].set_ylim(bottom=0)
-    fig.supylabel("Performance (GFLOP/s)")
-    for ext in ("png","pdf"):
-        fig.savefig(folder / ("dgemm." + ext),dpi=200)
-    print(folder)
+            raise ValueError("Préciser --x COL. Utiliser --columns pour voir les choix.")
+
+    # Pour les campagnes --sizes, retrouver les formes passées à --shapes.
+    if x == ["n"] and "n" in fields and len(dims) == 3 and "shape" not in fields:
+        for r in rows:
+            base = number(r["n"], "n")
+            if base <= 0:
+                raise ValueError("La taille de base n doit être positive.")
+            r["shape"] = " × ".join(f"{number(r[c], c) / base:g}n" for c in dims)
+        fields = fields + ["shape"]
+
+    facet = args.facet
+    if facet is None:
+        candidates = ["transA", "transB"]
+        if x == ["n"] and rows[0].get("explicit") != "1":
+            candidates.append("shape")
+        if x == ["threads"] and changing:
+            candidates += dims
+        facet = [c for c in candidates if varies(c) and c not in x + (args.group or [])]
+    group = args.group
+    if group is None:
+        group = [c for c in ("version", "threads") if c in fields and c not in x + facet
+                 and (c == "version" or varies(c))]
+
+    keys = x + group + facet
+    for col in keys + [args.y] + ([args.error] if args.error else []):
+        if col not in fields:
+            raise ValueError(f"Colonne inconnue {col!r}. Voir --columns (respecter la casse de n et N).")
+    if len(set(keys)) != len(keys):
+        raise ValueError("Choisir des colonnes distinctes pour --x, --group et --facet.")
+    return x, group, facet
+
+
+def version_label(row):
+    """Seules les tailles de blocs enregistrées dans le CSV font foi."""
+    version = row["version"]
+    if version != "myseq_blocked":
+        return version
+    try:
+        env = json.loads(row.get("environment") or "{}")
+    except (ValueError, TypeError):
+        return version
+    if not isinstance(env, dict):
+        return version
+    sizes = []
+    for key in BLOCK_KEYS:
+        value = str(env.get(key, "")).strip()
+        if re.fullmatch(r"[1-9][0-9]*", value):
+            sizes.append(f"{key.split('_')[-1]}={value}")
+    return f"{version} ({', '.join(sizes)})" if sizes else version
+
+
+def make_panels(rows, x, group, facet, args):
+    """Un panneau contient des séries, chacune associe un X à un couple (Y, erreur)."""
+    panels = {}
+    for r in rows:
+        panel = tuple(r[c] for c in facet)
+        # Garder le nom brut pour les filtres et séparer les blocages distincts.
+        series = tuple(version_label(r) if c == "version" else r[c] for c in group)
+        key = tuple(r[c] for c in x)
+        points = panels.setdefault(panel, {}).setdefault(series, {})
+        if key in points:
+            raise ValueError(
+                f"Plusieurs mesures pour X={key}, série={series}, panneau={panel}. "
+                "Préciser --filter, --group, --facet ou ajouter une colonne à --x. "
+                "Aucune moyenne implicite.")
+        y = number(r[args.y], args.y)
+        err = number(r[args.error], args.error) if args.error else 0
+        if err < 0:
+            raise ValueError(f"Barre d'erreur négative pour X={key}.")
+        points[key] = (y, err)
+    return panels
+
+
+# ----- Tracé : chaque triplet explicite peut devenir une graduation -----
+
+
+def x_positions(keys, x, args):
+    # Une abscisse numérique respecte les distances. Un triplet garde l'ordre
+    # du CSV et représente une catégorie, même lorsque chaque champ est entier.
+    numeric = len(x) == 1
+    if numeric:
+        try:
+            values = {k: number(k[0], x[0]) for k in keys}
+        except ValueError:
+            numeric = False
+        else:
+            keys = sorted(keys, key=values.get)
+            if len(set(values.values())) < len(keys):
+                raise ValueError("Valeurs X identiques avec des écritures différentes.")
+    if args.xscale == "log2" and (not numeric or args.kind == "bar" or min(values.values()) <= 0):
+        raise ValueError("Échelle log2 réservée aux courbes ou points avec un X numérique positif.")
+    if numeric and args.kind != "bar":
+        return keys, values
+    return keys, {key: i for i, key in enumerate(keys)}
+
+
+def plot_label(field):
+    """English display names only. CSV keys and user-supplied values stay unchanged."""
+    run = re.fullmatch(r"run([0-9]+)", field)
+    if run:
+        return f"Run {run[1]}"
+    return {
+        "version": "Implementation", "n": "Base size n", "shape": "Matrix shape",
+        "mean": "Mean performance", "stdev": "Standard deviation",
+        "warmup": "Warm-up performance", "threads": "OpenMP threads",
+        "ntasks": "Slurm tasks", "nodes": "Nodes", "cpus_per_task": "CPUs per task",
+        "cpu_bind": "CPU binding", "mpi": "MPI", "host": "Host", "job": "Job ID",
+        "exe": "Executable", "wrapper": "Wrapper", "environment": "Environment",
+        "explicit": "Explicit dimensions",
+    }.get(field, field)
+
+
+def label_for(names, values):
+    return " · ".join(v if k == "version" else f"{plot_label(k)} = {v}"
+                      for k, v in zip(names, values))
+
+
+def separate_panels(fig, axes, renderer):
+    """Séparateurs dans les espaces libres entre panneaux, titres et axes compris."""
+    from matplotlib.lines import Line2D
+
+    boxes = {ax: ax.get_tightbbox(renderer).transformed(fig.transFigure.inverted())
+             for ax in fig.axes}
+    for groups, vertical in ((axes.T, True), (axes, False)):
+        for before, after in zip(groups, groups[1:]):
+            if vertical:
+                mid = (max(boxes[a].x1 for a in before if a in boxes) +
+                       min(boxes[a].x0 for a in after if a in boxes)) / 2
+                xx = [mid, mid]
+                yy = [min(b.y0 for b in boxes.values()), max(b.y1 for b in boxes.values())]
+            else:
+                mid = (min(boxes[a].y0 for a in before if a in boxes) +
+                       max(boxes[a].y1 for a in after if a in boxes)) / 2
+                xx = [min(b.x0 for b in boxes.values()), max(b.x1 for b in boxes.values())]
+                yy = [mid, mid]
+            fig.add_artist(Line2D(xx, yy, transform=fig.transFigure, color="#C8D4E1", lw=1.1))
+
+
+def draw_values(ax, marks, renderer):
+    """Placer les valeurs après mise en page, sans changer les coordonnées mesurées."""
+    from collections import namedtuple
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.transforms import Bbox
+
+    Label = namedtuple("Label", "order top bottom text width color")
+    font = FontProperties(size=9, weight="bold")
+    pt = renderer.points_to_pixels(1)
+    columns = {}
+    obstacles = [bar.get_window_extent(renderer) for bar in ax.patches]
+    curves = [line.get_path().transformed(line.get_transform())
+              for line in ax.lines if line.get_linestyle() != "None"]
+    for i, (u, v, err, color) in enumerate(marks):
+        label = f"{v:.2f}"
+        width = renderer.get_text_width_height_descent(label, font, False)[0]
+        x, y = ax.transData.transform((u, v + err))
+        low = ax.transData.transform((u, v - err))[1]
+        columns.setdefault(x, []).append(Label(i, y, low, label, width, color))
+        obstacles.append(Bbox.from_extents(x-5*pt, low-5*pt, x+5*pt, y+5*pt))
+
+    def free_slot(left, width, high, low):
+        """Chercher au plus près des points, en restant dans le cadre du tracé."""
+        if width > ax.bbox.width:
+            return None
+        for distance in range(13, 75, 3):
+            for cy in (high + distance*pt, low - distance*pt):
+                box = Bbox.from_extents(left-pt, cy-7.6*pt, left+width+pt, cy+7.6*pt)
+                if box.y0 < ax.bbox.y0 or box.y1 > ax.bbox.y1:
+                    continue
+                if any(box.overlaps(b) for b in obstacles):
+                    continue
+                if any(line.intersects_bbox(box, filled=False) for line in curves):
+                    continue
+                obstacles.append(box)
+                return cy
+        return None
+
+    skipped = 0
+    for x, items in sorted(columns.items()):
+        # Voisins proches à la même abscisse : conserver l'ordre de la légende.
+        groups = []
+        high = -math.inf
+        for item in sorted(items, key=lambda a: a.bottom):
+            if item.bottom - high > 26*pt:
+                groups.append([])
+                high = item.top
+            groups[-1].append(item)
+            high = max(high, item.top)
+
+        for group in reversed(groups):
+            group.sort(key=lambda a: a.order)
+            gap = 4.5 * pt
+            width = sum(a.width for a in group) + gap * (len(group)-1)
+            high, low = max(a.top for a in group), min(a.bottom for a in group)
+            left = max(ax.bbox.x0, min(x-width/2, ax.bbox.x1-width))
+            center = free_slot(left, width, high, low)
+            if center is None:
+                skipped += len(group)
+                continue
+            for item in group:
+                xy = ax.transAxes.inverted().transform((left+item.width/2, center))
+                ax.text(*xy, item.text, transform=ax.transAxes, ha="center", va="center",
+                        fontproperties=font, color=item.color, zorder=4,
+                        bbox=dict(facecolor="white", edgecolor="none", pad=.6))
+                left += item.width + gap
+    if skipped:
+        print(f"{skipped} étiquette(s) trop proches pour être affichées. "
+              "Toutes les mesures sont tracées.", file=sys.stderr)
+
+
+def draw_panel(ax, data, series_order, x, args):
+    marks = []
+    keys = list(dict.fromkeys(k for points in data.values() for k in points))
+    keys, pos = x_positions(keys, x, args)
+    if args.xscale == "log2":
+        ax.set_xscale("log", base=2)
+    palette = ("#1467AC", "#D35424", "#00816E", "#7448A2", "#B72B67", "#706432")
+    width = (0.86 if args.values else 0.78) / len(series_order)
+    for i, series in enumerate(series_order):
+        if series not in data:
+            continue
+        points = data[series]
+        line_keys = [k for k in keys if k in points]
+        xx = [pos[k] for k in line_keys]
+        yy, err = zip(*(points[k] for k in line_keys))
+        color = palette[i % len(palette)]
+        style = dict(label=label_for(args.group, series), color=color)
+        if args.kind == "bar":
+            xx = [u + (i - (len(series_order)-1) / 2) * width for u in xx]
+            ax.bar(xx, yy, width=width * .93, zorder=2, **style)
+        else:
+            ls = "none" if args.kind == "scatter" else ("--" if "vendor" in series else "-")
+            # Le cercle reste visible autour du carré si les deux courbes coïncident.
+            ax.plot(xx, yy, marker="osD^vP*X"[i % 8], markersize=(9, 5.8, 7, 7)[i % 4],
+                    markeredgecolor="white", markeredgewidth=1, linewidth=2.2,
+                    linestyle=ls, zorder=3, **style)
+        if args.error:
+            ax.errorbar(xx, yy, yerr=err, fmt="none", ecolor=color,
+                        elinewidth=1.3, capsize=4, capthick=1.3, zorder=2.5)
+        if args.values:
+            marks.extend((u, v, e, color) for u, v, e in zip(xx, yy, err))
+
+    # Limiter la densité des graduations sans retirer de mesures.
+    labels = [" × ".join(k) for k in keys]
+    step = max(1, math.ceil(len(keys) / (7 if len(x) > 1 else 12)))
+    indices = sorted(set(range(0, len(keys), step)) | {len(keys)-1})
+    ax.set_xticks([pos[keys[i]] for i in indices])
+    ax.set_xticklabels([labels[i] for i in indices])
+    ax.minorticks_off()
+    xlabel = " × ".join(plot_label(field) for field in x)
+    ax.set_xlabel("Requested OpenMP threads" if x == ["threads"] else xlabel, labelpad=10)
+    xpad = .145 if args.values or len(keys) <= 4 else .07
+    ax.margins(x=.04 if args.kind == "bar" else xpad, y=.15)
+    ax.set_axisbelow(True)
+    ax.grid(axis="y", color="#DFE6EF", linewidth=.8)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    ax.tick_params(length=0, pad=9, colors="#32475D")
+    ax.tick_params(axis="x", labelsize=9)
+    return marks
+
+
+def panel_header(ax, group, title):
+    """Réserver la hauteur réelle de la légende, notamment avec MB, KB et NB."""
+    pad = 10
+    if group:
+        renderer = ax.figure.canvas.get_renderer()
+        # Matplotlib remplit les légendes colonne par colonne. Conserver l'ordre
+        # de lecture gauche-droite, comme pour les groupes de valeurs.
+        handles, labels = ax.get_legend_handles_labels()
+        for cols in range(min(len(labels), 5), 0, -1):
+            order = [i for j in range(cols) for i in range(j, len(labels), cols)]
+            legend = ax.legend([handles[i] for i in order], [labels[i] for i in order],
+                               loc="lower center", bbox_to_anchor=(.5, 1.01), ncol=cols,
+                               columnspacing=1.5, handlelength=2, frameon=False, fontsize=9)
+            rect = legend.get_window_extent(renderer)
+            if rect.width <= ax.bbox.width or cols == 1:
+                pad += 6 + rect.height / renderer.points_to_pixels(1)
+                break
+    if title:
+        ax.set_title(title, pad=pad, fontsize=11, color="#162D45", weight="bold")
+
+
+def warmup_note(rows, metric):
+    """Le CSV contient les performances de chauffe, pas le nombre d'itérations."""
+    counts = set()
+    for row in rows:
+        # bench() écrit un scalaire pour une seule itération, sinon une liste JSON.
+        try:
+            warm = json.loads(row.get("warmup", ""))
+        except (ValueError, TypeError):
+            return ""
+        values = warm if isinstance(warm, list) else [warm]
+        if not all(type(v) in (float, int) and v > 0 and math.isfinite(v) for v in values):
+            return ""
+        counts.add(len(values))
+    if len(counts) > 1:
+        return "Warm-up count varies by point"
+    if not counts or counts == {0}:
+        return ""
+    count = counts.pop()
+    unit = "iteration" if count == 1 else "iterations"
+    suffix = " excluded" if metric in ("mean", "stdev") else ""
+    return f"{count} warm-up {unit}{suffix}"
+
+
+def plot_csv(args):
+    if args.csv:
+        if args.name:
+            raise ValueError("Utiliser --csv ou --name, pas les deux ensemble.")
+        path = args.csv.expanduser()
+        folder = args.out.expanduser() if args.out else path.parent
+    else:
+        folder = (args.out or DEFAULT_OUT).expanduser() / (args.name or "")
+        path = folder / CSV
+    fields, rows = read_results(path, args.filters)
+    if args.columns:
+        print(f"{path}  ({len(rows)} lignes)")
+        for col in fields:
+            vals = list(dict.fromkeys(r[col] for r in rows))
+            sample = ", ".join(v or "(vide)" for v in vals[:4])
+            print(f"{col:18} {len(vals):4}  {sample[:80]}{' …' if len(vals)>4 or len(sample)>80 else ''}")
+        return
+    x, args.group, facet = choose_axes(args, fields, rows)
+    panels = make_panels(rows, x, args.group, facet, args)
+    series = list(dict.fromkeys(s for p in panels.values() for s in p))
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.save_as):
+        raise ValueError("--save-as attend un nom simple sans chemin.")
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        raise ValueError("Installer Matplotlib sur la machine de tracé avec python3 -m pip install matplotlib.")
+
+    cols = min(2, len(panels))
+    height = math.ceil(len(panels)/cols)
+    title = (args.title or "").strip()
+    fig_height = 4.65 * height + (.55 if not title else 1.1)
+    fig, axes = plt.subplots(height, cols, squeeze=False, sharey=True,
+                             figsize=(9.4 if cols == 1 else 14.8, fig_height),
+                             constrained_layout=True)
+    try:
+        if hasattr(fig, "get_layout_engine"):
+            fig.get_layout_engine().set(w_pad=.20, h_pad=.15, wspace=.06, hspace=.085)
+        if title:
+            fig.suptitle(title, fontsize=16, fontweight="bold", color="#162D45")
+        # Indiquer les paramètres fixes utiles pour relire la figure hors du script.
+        notes = []
+        for field in ("M", "N", "K", "threads", "ntasks"):
+            if field in fields and field not in x + args.group + facet:
+                vals = {r[field] for r in rows}
+                if len(vals) == 1:
+                    notes.append(f"{plot_label(field)} = {vals.pop()}")
+        if "transA" in fields and "transB" in fields:
+            cases = {r["transA"] + r["transB"] for r in rows}
+            if len(cases) == 1:
+                notes.append("Transpose case = " + cases.pop())
+        if args.y in ("mean", "stdev"):
+            count = sum(bool(re.fullmatch(r"run[0-9]+", f)) for f in fields)
+            if count:
+                unit = "measurement" if count == 1 else "measurements"
+                notes.append(f"{count} {unit} per point")
+        warmup = warmup_note(rows, args.y)
+        if warmup:
+            notes.append(warmup)
+        if notes:
+            sep = "    ·    "
+            footer = fig.supxlabel(sep.join(notes), fontsize=9, color="#516479")
+            # Ne pas élargir le PDF si de nombreux paramètres sont fixes.
+            if len(notes) > 1 and footer.get_window_extent(fig.canvas.get_renderer()).width > .95 * fig.bbox.width:
+                split = min(range(1, len(notes)),
+                            key=lambda i: abs(len(sep.join(notes[:i])) - len(sep.join(notes[i:]))))
+                footer.set_text(sep.join(notes[:split]) + "\n" + sep.join(notes[split:]))
+        ylabel = plot_label(args.y)
+        if args.error:
+            ylabel += " ± " + ("standard deviation" if args.error == "stdev" else plot_label(args.error))
+        if re.fullmatch(r"mean|stdev|run[0-9]+|warmup", args.y):
+            ylabel += " (GFLOP/s)"
+        annotations = {}
+        for ax, (panel, data) in zip(axes.flat, panels.items()):
+            annotations[ax] = draw_panel(ax, data, series, x, args)
+            panel_header(ax, args.group, label_for(facet, panel))
+            if ax.get_subplotspec().is_first_col():
+                ax.set_ylabel(ylabel, labelpad=10)
+        for ax in axes.flat[len(panels):]:
+            ax.remove()
+        if all(y-e >= 0 for data in panels.values() for pts in data.values() for y,e in pts.values()):
+            top = axes[0, 0].get_ylim()[1]
+            if args.values:
+                peak = max(v + e for marks in annotations.values() for _, v, e, _ in marks)
+                top = max(top, 1.15 * peak)
+            axes[0, 0].set_ylim(0, top)
+        # Fixer la géométrie des axes avant tout placement en coordonnées écran.
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        # Conserver les triplets horizontaux tant qu'ils tiennent côte à côte.
+        rotated = False
+        for ax in annotations:
+            labels = ax.get_xticklabels()
+            boxes = [lab.get_window_extent(renderer) for lab in labels]
+            if any(a.x1 + renderer.points_to_pixels(5) > b.x0 for a, b in zip(boxes, boxes[1:])):
+                plt.setp(labels, rotation=35, ha="right")
+                rotated = True
+        if rotated:
+            fig.canvas.draw()
+        if hasattr(fig, "set_layout_engine"):
+            fig.set_layout_engine("none")
+        else:
+            fig.set_constrained_layout(False)
+        if len(panels) > 1:
+            separate_panels(fig, axes, renderer)
+        for ax, marks in annotations.items():
+            if marks:
+                draw_values(ax, marks, renderer)
+        folder.mkdir(parents=True, exist_ok=True)
+        for ext in ("png", "pdf"):
+            dest = folder / f"{args.save_as}.{ext}"
+            fig.savefig(dest, dpi=180, bbox_inches="tight", pad_inches=.18)
+            print(dest)
+    finally:
+        plt.close(fig)
 
 
 def shape(value):
@@ -243,13 +729,83 @@ def shape(value):
     return tuple(map(int,value.split("x")))
 
 
+def setup_completion(parser, run, draw):
+    """La touche Tab ne doit déclencher ni benchmark, ni transfert, ni tracé."""
+    if "_ARGCOMPLETE" not in os.environ:
+        return
+    try:
+        import argcomplete
+    except ImportError:
+        # Si le shell a été configuré dans un autre environnement, s'arrêter
+        # ici au lieu d'exécuter la commande en cours de saisie.
+        sys.exit(1)
+
+    def campaigns(parsed_args, **_):
+        root = (parsed_args.out or DEFAULT_OUT).expanduser()
+        try:
+            return sorted(p.name for p in root.iterdir()
+                          if (p / CSV).is_file() and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", p.name))
+        except OSError:
+            return []
+
+    def columns(parsed_args, action, prefix, **_):
+        root = (parsed_args.out or DEFAULT_OUT).expanduser()
+        path = (parsed_args.csv or root / (parsed_args.name or "") / CSV).expanduser()
+        # Avant le choix d'une campagne, suggérer les colonnes classiques.
+        names = "M N K n version mean stdev threads ntasks nodes transA transB run1 run2 run3 run4".split()
+        try:
+            if path.is_file():
+                with path.open(newline="", encoding="utf-8-sig") as f:
+                    reader = csv.DictReader(f)
+                    names = reader.fieldnames or []
+                    if action.dest == "filters" and "=" in prefix:
+                        key, tail = prefix.split("=", 1)
+                        if key not in names:
+                            return []
+                        before, sep, _ = tail.rpartition(",")
+                        # Limiter le temps de lecture sur les gros jeux de données.
+                        from itertools import islice
+                        values = {row.get(key) for row in islice(reader, 10000)}
+                        return sorted(f"{key}={before}{sep}{v}" for v in values
+                                      if v and re.fullmatch(r"[a-zA-Z0-9_.+-]+", v))
+        except (OSError, UnicodeError, csv.Error):
+            return []
+        names = [c for c in names if re.fullmatch(r"[a-zA-Z0-9_.-]+", c)]
+        if action.dest == "filters":
+            return [c + "=" for c in names]
+        if action.nargs == "+":
+            already = getattr(parsed_args, action.dest, None) or []
+            return [c for c in names if c not in already]
+        return names
+
+    def versions(parsed_args, **_):
+        # Suggestions uniquement. Ne pas lancer perf_dgemm ou srun sur Tab.
+        known = ("myseq_8x6", "myseq_12x4", "myseq_blocked", "myseq_avx",
+                 "myseq_ijk", "myseq_jik", "myseq_kij", "myseq_jki",
+                 "vendor", "seq", "omp", "omp-t", "mpi", "starpu")
+        return [v for v in known if v not in (parsed_args.versions or [])]
+
+    for option in draw._actions:
+        if option.dest in ("x", "y", "group", "facet", "error", "filters"):
+            option.completer = columns
+        elif option.dest == "name":
+            option.completer = campaigns
+    for option in run._actions:
+        if option.dest == "versions":
+            option.completer = versions
+    argcomplete.autocomplete(parser, always_complete_options=False)
+    sys.exit(0)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Campagnes DGEMM sous Slurm. Détails : python3 dgemm.py run -h",allow_abbrev=False)
+    parser = argparse.ArgumentParser(description="Campagnes DGEMM sous Slurm. Détails : python3 scripts/dgemm.py run -h",allow_abbrev=False)
     sub = parser.add_subparsers(dest="action",required=True)
     run = sub.add_parser("run",help="Mesurer ou vérifier le lancement",allow_abbrev=False,
         description="Mesure : fournir --versions et choisir --sizes, --default-sizes ou les trois dimensions --M --N --K. Diagnostic seul : --check-env.",
-        epilog="Exemple : python3 dgemm.py run --versions seq vendor --sizes 128 512 --name naive")
+        epilog="Exemple : python3 scripts/dgemm.py run --versions seq vendor --sizes 128 512 --name naive")
     run.add_argument("--versions",nargs="+",help="Noms passés à perf_dgemm -v")
+    run.add_argument("--trans", nargs="+", type=str.upper, choices=TRANS,
+                     help="Cas à mesurer dans l'ordre A, B. N = normal, T = transposé. Par défaut NN.")
     run.add_argument("--seq",help=argparse.SUPPRESS)
     run.add_argument("--vendor",help=argparse.SUPPRESS)
     run.add_argument("--sizes",type=int,nargs="+",help="Tailles de base n")
@@ -258,7 +814,7 @@ def main():
     group.add_argument("--shapes",nargs="+",type=shape,metavar="MxNxK",help="Multiplicateurs, défaut 1x1x1")
     group.add_argument("--square",action="store_true",help="Matrices carrées (par défaut)")
     for key in "MNK":
-        run.add_argument("--"+key,type=int,help="Dimension fixe, fournir les trois")
+        run.add_argument("--"+key, type=int, nargs="+", help="Dimensions associées par position, fournir M, N et K.")
     run.add_argument("--iters",type=int,default=4,help="Mesures conservées (4)")
     run.add_argument("--warmup",type=int,default=1,help="Mesures initiales écartées (1)")
     run.add_argument("--wrapper",type=Path,help="Script Bash exécuté par srun avant le binaire, par exemple ./guix-seq.sh")
@@ -280,13 +836,44 @@ def main():
     mode = run.add_mutually_exclusive_group()
     mode.add_argument("--dry-run",action="store_true",help="Afficher les commandes sans les lancer")
     mode.add_argument("--check-env",action="store_true",help="Tester sur les nœuds sans mesurer")
-    fetch = sub.add_parser("fetch",help="Rapatrier le CSV et tracer")
-    fetch.add_argument("--remote",default="plafrim:proj-HPC/equipe-3")
-    draw = sub.add_parser("plot",help="Tracer le CSV local")
-    for p in (fetch,draw):
-        p.add_argument("--out",type=Path,default=Path.home()/"mini-chameleon/plots")
+    fetch = sub.add_parser("fetch", help="Copier uniquement le CSV avec scp", allow_abbrev=False)
+    fetch.add_argument("--remote", default="plafrim:proj-HPC/equipe-3",
+                       help="Racine distante du projet (défaut %(default)s)")
+    fetch.add_argument("--out", type=Path, default=DEFAULT_OUT,
+                       help="Racine locale des campagnes (défaut %(default)s)")
+    draw = sub.add_parser("plot", help="Explorer le CSV local ou produire les figures PNG et PDF",
+        allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Choisir les colonnes du CSV. Les noms sont sensibles à la casse (n et N).",
+        epilog="""Exemples
+  %(prog)s --name essai --columns
+  %(prog)s --name essai --kind line --x M N K --y mean --group version --values
+  %(prog)s --csv dgemm.csv --kind bar --x version --filter M=216 --save-as comparaison
+  %(prog)s --csv dgemm.csv --x M --filter N=1024 --filter K=1024 --error stdev
+  %(prog)s --name scaling --x threads --group version --facet M N K --xscale log2
+  %(prog)s --name transpo --x n --group version --facet transA transB
+
+Un triplet M N K constitue une catégorie dans l'ordre du CSV.
+Une colonne X numérique est triée par valeur. Un filtre ne modifie jamais le CSV.
+Les points ambigus exigent un filtre ou un regroupement supplémentaire.""")
+    draw.add_argument("--csv", type=Path, help="Fichier local direct au lieu du CSV de campagne")
+    draw.add_argument("--out", type=Path, help="Racine des campagnes (défaut ~/mini-chameleon/plots) ou dossier de sortie avec --csv")
+    draw.add_argument("--columns", action="store_true", help="Lister les colonnes et des exemples de valeurs, sans tracé")
+    draw.add_argument("--kind", "--type", choices=["line","bar","scatter"], default="line",
+                      help="Courbes (défaut), barres groupées ou points")
+    draw.add_argument("-x", "--x", nargs="+", metavar="COL", help="Une colonne ou plusieurs pour un axe combiné")
+    draw.add_argument("-y", "--y", default="mean", metavar="COL", help="Colonne numérique (défaut mean)")
+    draw.add_argument("--group", "--hue", nargs="+", metavar="COL", help="Une série par combinaison, par exemple version threads")
+    draw.add_argument("--facet", nargs="+", metavar="COL", help="Un panneau par combinaison, par exemple transA transB")
+    draw.add_argument("--filter", "--where", dest="filters", action="append", default=[], metavar="COL=V1,V2",
+                      help="Valeurs alternatives séparées par une virgule. Les filtres répétés se cumulent.")
+    draw.add_argument("--error", metavar="COL", help="Demi-longueur des barres d'erreur, par exemple stdev")
+    draw.add_argument("--values", action="store_true", help="Afficher les valeurs proches côte à côte dans l’ordre de la légende (petites séries)")
+    draw.add_argument("--xscale", choices=["linear","log2"], default="linear", help="Échelle pour un X numérique")
+    draw.add_argument("--title", help="Titre général facultatif (aucun par défaut)")
+    draw.add_argument("--save-as", default="dgemm", help="Nom sans extension pour les deux figures (défaut dgemm)")
     for p in (run,fetch,draw):
         p.add_argument("--name",help="Nom unique de campagne")
+    setup_completion(parser, run, draw)
     if len(sys.argv)==1 or sys.argv[1:]==["run"]:
         if len(sys.argv)==2:
             print("Mesure : --versions V1 [V2 ...] et (--sizes N ... | --default-sizes | --M M --N N --K K)")
@@ -304,16 +891,22 @@ def main():
             a.versions = [a.seq or "seq",a.vendor or "vendor"]
         if not a.check_env and not a.versions:
             run.error("Préciser --versions seq vendor (ou une autre liste).")
-        dims = [a.M,a.N,a.K]
-        if any(x is not None for x in dims):
-            if not all(x and x>0 for x in dims) or a.sizes or a.default_sizes or a.shapes or a.square:
-                run.error("Utiliser --M --N --K ensemble, sans --sizes, --default-sizes ni --shapes.")
+        dims = [a.M, a.N, a.K]
+        if any(d is not None for d in dims):
+            if any(d is None for d in dims):
+                run.error("Fournir --M, --N et --K ensemble.")
+            if a.sizes or a.default_sizes or a.shapes or a.square:
+                run.error("Dimensions incompatibles avec les options de taille ou de forme.")
+            if not (len(a.M) == len(a.N) == len(a.K)):
+                run.error("--M, --N et --K doivent avoir la même longueur.")
+            if any(x <= 0 for d in dims for x in d):
+                run.error("Toutes les dimensions doivent être strictement positives.")
         elif not a.check_env:
             if bool(a.sizes)==a.default_sizes:
                 run.error("Choisir --sizes 128 256, --default-sizes ou --M ... --N ... --K ...")
             a.sizes = a.sizes or DEFAULT_SIZES
         a.shapes = a.shapes or [(1,1,1)]
-        for items in (a.threads,a.versions or [],a.sizes or [],a.shapes):
+        for items in (a.threads,a.versions or [],a.sizes or [],a.shapes,a.trans or []):
             if len(items)!=len(set(items)):
                 run.error("Valeurs dupliquées dans une liste.")
         if min([a.nodes,a.ntasks,a.blas_threads,*a.threads,*(a.sizes or [])])<1 or a.iters<2 or a.warmup<0:
@@ -357,13 +950,13 @@ def main():
             run.error("Campagne déjà enregistrée. Choisir un autre --name.")
         bench(a)
     else:
-        folder = args.out.expanduser() / (args.name or "")
-        folder.mkdir(parents=True,exist_ok=True)
-        if args.action == "fetch":
-            tmp = folder / (CSV + ".part")
-            subprocess.run(["scp",args.remote.rstrip("/") + "/" + str(args.campaign / CSV),str(tmp)],check=True)
-            tmp.replace(folder / CSV)
-        plot(folder)
+        try:
+            if args.action == "fetch":
+                fetch_csv(args)
+            else:
+                plot_csv(args)
+        except (OSError, ValueError, csv.Error, subprocess.CalledProcessError) as exc:
+            parser.error(str(exc))
 
 
 if __name__ == "__main__":
