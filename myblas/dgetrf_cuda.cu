@@ -11,7 +11,7 @@
         }                                                                   \
     } while ( 0 )
 
-__global__ void dgetf2_kernel(int M, int N, double *A, int lda) {
+__global__ static void dgetf2_kernel(int M, int N, double *A, int lda) {
     for (int k = 0; k < min(M,N); ++k) {
         int tx = threadIdx.x;
         for (int row = k+1+tx; row < M; row += blockDim.x) {
