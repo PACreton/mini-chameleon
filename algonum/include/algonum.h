@@ -236,6 +236,8 @@ int testone_dgemm_cuda( dgemm_fct_t dgemm,
                         CBLAS_TRANSPOSE transA,
                         CBLAS_TRANSPOSE transB,
                         int M, int N, int K, int check );
+int testall_dgemm_cuda (dgemm_fct_t tested_dgemm );
+                       
 
 #ifdef __cplusplus
 }

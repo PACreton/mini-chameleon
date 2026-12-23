@@ -82,10 +82,12 @@ endif()
 if ( ENABLE_CUDA )
   enable_language(CUDA)
   set(CMAKE_CUDA_ARCHITECTURES native)
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
   list( APPEND myblas_srcs
     dgemm_cublas.c
     dgemm_cuda.c
-    dgetrf_cuda.cu
+    dgemm_cuda.cu
     dgetrf_cuda.c
     dgetrf_blocked_cuda.cu
     dgetrf_blocked_cuda.c

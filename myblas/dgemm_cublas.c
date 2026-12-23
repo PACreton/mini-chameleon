@@ -19,6 +19,20 @@
 #include "myblas.h"
 #include <string.h>
 
+static inline cublasOperation_t
+get_cublas_trans( CBLAS_TRANSPOSE trans )
+{
+    if ( trans == CblasNoTrans ) {
+        return CUBLAS_OP_N;
+    }
+    else if ( trans == CblasTrans ) {
+        return CUBLAS_OP_T;
+    }
+    else {
+        return CUBLAS_OP_C;
+    }
+}
+
 int dgemm_cublas  ( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
                const int K, const double alpha, const double *A,
@@ -27,9 +41,9 @@ int dgemm_cublas  ( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
 
 {
     cublasStatus_t rc;
-    rc = cublasDgemm( my_cublas_handle, CUBLAS_OP_N, CUBLAS_OP_N,
+    // rc = cublasDgemm( my_cublas_handle, CUBLAS_OP_N, CUBLAS_OP_N,
     // TODO: FIXME: use get_cublas_trans instead of bypassing transA and transB
-    // rc = cublasDgemm( my_cublas_handle, get_cublas_trans( transA ), get_cublas_trans( transB ),
+    rc = cublasDgemm( my_cublas_handle, get_cublas_trans( transA ), get_cublas_trans( transB ),
                       M, N, K,
                       &alpha, A, lda, B, ldb, &beta, C, ldc );
     cudaDeviceSynchronize();

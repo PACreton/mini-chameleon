@@ -15,24 +15,27 @@
 #include "myblas.h"
 #include <string.h>
 
+extern int dgemm_cuda_launch( int transA, int transB,
+                              int M, int N, int K,
+                              double alpha, const double *A, int lda,
+                                            const double *B, int ldb,
+                              double beta,        double *C, int ldc );
+
 int dgemm_cuda  ( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
                const int K, const double alpha, const double *A,
                const int lda, const double *B, const int ldb,
                const double beta, double *C, const int ldc )
 {
-    if ( transA == CblasNoTrans ) {
-        if ( transB == CblasNoTrans ) {
-            return ALGONUM_NOT_IMPLEMENTED;
-        }
-        else {
-            return ALGONUM_NOT_IMPLEMENTED;
-        }
-    }
-    else {
+    if ( layout != CblasColMajor ) {
         return ALGONUM_NOT_IMPLEMENTED;
     }
 
+    if ( dgemm_cuda_launch( transA == CblasTrans, transB == CblasTrans,
+                            M, N, K, alpha, A, lda, B, ldb,
+                            beta, C, ldc ) != 0 ) {
+        return ALGONUM_FAIL;
+    }
     return ALGONUM_SUCCESS;
 }
 
