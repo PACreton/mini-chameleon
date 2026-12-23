@@ -102,6 +102,8 @@ int dgetrf_tiled_starpu( CBLAS_LAYOUT layout,
 int dgetrf_cuda(CBLAS_LAYOUT layout,
                       int M, int N, double *A, int lda );
 
+int dgetrf_blocked_cuda(CBLAS_LAYOUT layout,
+                      int M, int N, double *A, int lda );
 #ifdef __cplusplus
 }
 #endif
