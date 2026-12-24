@@ -88,6 +88,8 @@ if ( ENABLE_CUDA )
     dgemm_cublas.c
     dgemm_cuda.c
     dgemm_cuda.cu
+    dgemm_smem_cuda.c
+    dgemm_smem_cuda.cu
     dgetrf_cuda.c
     )
 endif()
@@ -137,4 +139,3 @@ install(TARGETS myblas
   RUNTIME DESTINATION bin
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib)
-
