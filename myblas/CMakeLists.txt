@@ -88,6 +88,8 @@ if ( ENABLE_CUDA )
     dgemm_cublas.c
     dgemm_cuda.c
     dgemm_cuda.cu
+    dgemm_smem_cuda.c
+    dgemm_smem_cuda.cu
     dgetrf_cuda.c
     dgetrf_cuda.cu
     dgetrf_blocked_cuda.cu
