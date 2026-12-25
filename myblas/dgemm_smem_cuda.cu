@@ -37,7 +37,7 @@ dgemm_smem_kernel( int transA, int transB,
         __syncthreads();
 
         for (int i = 0; i < BS; ++i)
-            value += sh_A[ty][i] * sh_B[i][tx];
+            value += sh_A[tx][i] * sh_B[i][ty];
         __syncthreads();
     }
 
