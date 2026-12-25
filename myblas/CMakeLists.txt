@@ -92,6 +92,8 @@ if ( ENABLE_CUDA )
     dgemm_smem_cuda.cu
     dgemm_smem_padding_cuda.c
     dgemm_smem_padding_cuda.cu
+    dgemm_rt_1D_cuda.c
+    dgemm_rt_1D_cuda.cu
     dgetrf_cuda.c
     )
 endif()
