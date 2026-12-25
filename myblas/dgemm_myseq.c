@@ -1,5 +1,6 @@
 #include "myblas.h"
 #include "immintrin.h"
+#include <stdlib.h>
 
 
 // Exemple of ways to add additionnal parameters to your kernel
@@ -22,79 +23,89 @@ static inline void c_beta_init_helper(const int M, const int N, const double bet
     {
         for (int j = 0; j < N; j++)
             for (int i = 0; i < M; i++)
-                C[j * ldc + i] *= beta;
+                C[(size_t)j * ldc + i] *= beta;
     } else if (beta == 0)
     {
         for (int j = 0; j < N; j++)
             for (int i = 0; i < M; i++)
-                C[j * ldc + i] = 0;
+                C[(size_t)j * ldc + i] = 0;
     }
 } 
 
 
 
-// ijk
 int dgemm_myseq1( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
-               const int K, const double alpha, const double *A,
-               const int lda, const double *B, const int ldb,
-               const double beta, double *C, const int ldc )
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
 {
+    (void)layout; // Column-major storage
     c_beta_init_helper(M, N, beta, ldc, C);
+    if (alpha == 0.0 || K == 0)
+        return ALGONUM_SUCCESS;
+
     if (transA == CblasNoTrans)
     {
         if (transB == CblasNoTrans)
-        {  // case 1, where A and B are not transposed
+        {   // NN
             for(int i = 0; i < M; i++)
             {
                 for(int j = 0; j < N; j++)
                 {
+                    double acc = 0.0;
                     for(int k = 0; k < K; k++)
                     {
-                        C[j * ldc + i] += alpha * A[k * lda + i] * B[j * ldb + k]; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                        acc += A[(size_t)k * lda + i] * B[(size_t)j * ldb + k];
                     }
+                    C[(size_t)j * ldc + i] += alpha * acc;
                 }
             }
-        } 
+        }
         else if (transB == CblasTrans)
-        {   // case 2, where B only is transposed
+        {   // NT
             for(int i = 0; i < M; i++)
             {
                 for(int j = 0; j < N; j++)
                 {
+                    double acc = 0.0;
                     for(int k = 0; k < K; k++)
                     {
-                        C[j * ldc + i] += alpha * A[k * lda + i] * B[k * ldb + j]; // here K and N are inverted for B.
+                        acc += A[(size_t)k * lda + i] * B[(size_t)k * ldb + j];
                     }
+                    C[(size_t)j * ldc + i] += alpha * acc;
                 }
             }
         }
     } else if (transA == CblasTrans)
     {
         if (transB == CblasNoTrans)
-        {   // case 3 where A is transposed and B is not.
+        {   // TN
             for(int i = 0; i < M; i++)
             {
                 for(int j = 0; j < N; j++)
                 {
+                    double acc = 0.0;
                     for(int k = 0; k < K; k++)
                     {
-                        C[j * ldc + i] += alpha * A[i * lda + k] * B[j * ldb + k]; // here M and K are inversed for A.
+                        acc += A[(size_t)i * lda + k] * B[(size_t)j * ldb + k];
                     }
+                    C[(size_t)j * ldc + i] += alpha * acc;
                 }
             }
-        } 
+        }
         else if (transB == CblasTrans)
-        {
-            // case 4, both are transposed.
+        {   // TT
             for(int i = 0; i < M; i++)
             {
                 for(int j = 0; j < N; j++)
                 {
+                    double acc = 0.0;
                     for(int k = 0; k < K; k++)
                     {
-                        C[j * ldc + i] += alpha * A[i * lda + k] * B[k * ldb + j]; // M and K are inverted for A, K and N are inverted for B.
+                        acc += A[(size_t)i * lda + k] * B[(size_t)k * ldb + j];
                     }
+                    C[(size_t)j * ldc + i] += alpha * acc;
                 }
             }
         }
@@ -105,65 +116,76 @@ int dgemm_myseq1( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
 // jik
 int dgemm_myseq2( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
-               const int K, const double alpha, const double *A,
-               const int lda, const double *B, const int ldb,
-               const double beta, double *C, const int ldc )
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
 {
+    (void)layout; // Column-major storage
     c_beta_init_helper(M, N, beta, ldc, C);
+    if (alpha == 0.0 || K == 0)
+        return ALGONUM_SUCCESS;
+
     if (transA == CblasNoTrans)
     {
         if (transB == CblasNoTrans)
-        {  // case 1, where A and B are not transposed
+        {   // NN
             for(int j = 0; j < N; j++)
             {
                 for(int i = 0; i < M; i++)
                 {
+                    double acc = 0.0;
                     for(int k = 0; k < K; k++)
                     {
-                        C[j * ldc + i] += alpha * A[k * lda + i] * B[j * ldb + k]; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                        acc += A[(size_t)k * lda + i] * B[(size_t)j * ldb + k];
                     }
+                    C[(size_t)j * ldc + i] += alpha * acc;
                 }
             }
-        } 
+        }
         else if (transB == CblasTrans)
-        {   // case 2, where B only is transposed
+        {   // NT
             for(int j = 0; j < N; j++)
             {
                 for(int i = 0; i < M; i++)
                 {
+                    double acc = 0.0;
                     for(int k = 0; k < K; k++)
                     {
-                        C[j * ldc + i] += alpha * A[k * lda + i] * B[k * ldb + j]; // here K and N are inverted for B.
+                        acc += A[(size_t)k * lda + i] * B[(size_t)k * ldb + j];
                     }
+                    C[(size_t)j * ldc + i] += alpha * acc;
                 }
             }
         }
     } else if (transA == CblasTrans)
     {
         if (transB == CblasNoTrans)
-        {   // case 3 where A is transposed and B is not.
+        {   // TN
             for(int j = 0; j < N; j++)
             {
                 for(int i = 0; i < M; i++)
                 {
+                    double acc = 0.0;
                     for(int k = 0; k < K; k++)
                     {
-                        C[j * ldc + i] += alpha * A[i * lda + k] * B[j * ldb + k]; // here M and K are inversed for A.
+                        acc += A[(size_t)i * lda + k] * B[(size_t)j * ldb + k];
                     }
+                    C[(size_t)j * ldc + i] += alpha * acc;
                 }
             }
-        } 
+        }
         else if (transB == CblasTrans)
-        {
-            // case 4, both are transposed.
+        {   // TT
             for(int j = 0; j < N; j++)
             {
                 for(int i = 0; i < M; i++)
                 {
+                    double acc = 0.0;
                     for(int k = 0; k < K; k++)
                     {
-                        C[j * ldc + i] += alpha * A[i * lda + k] * B[k * ldb + j]; // M and K are inverted for A, K and N are inverted for B.
+                        acc += A[(size_t)i * lda + k] * B[(size_t)k * ldb + j];
                     }
+                    C[(size_t)j * ldc + i] += alpha * acc;
                 }
             }
         }
@@ -172,39 +194,44 @@ int dgemm_myseq2( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
 }
 
 
-// kij 
+// kij
 int dgemm_myseq3( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                CBLAS_TRANSPOSE transB, const int M, const int N,
-               const int K, const double alpha, const double *A,
-               const int lda, const double *B, const int ldb,
-               const double beta, double *C, const int ldc )
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
 {
+    (void)layout; // Column-major storage
     c_beta_init_helper(M, N, beta, ldc, C);
+    if (alpha == 0.0 || K == 0)
+        return ALGONUM_SUCCESS;
 
     if (transA == CblasNoTrans)
     {
         if (transB == CblasNoTrans)
-        {  // case 1, where A and B are not transposed
+        {   // NN
             for(int k = 0; k < K; k++)
             {
                 for(int i = 0; i < M; i++)
                 {
+                    const double aval = alpha * A[(size_t)k * lda + i];
                     for(int j = 0; j < N; j++)
                     {
-                        C[j * ldc + i] += alpha * A[k * lda + i] * B[j * ldb + k]; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
+                        C[(size_t)j * ldc + i] += aval * B[(size_t)j * ldb + k];
                     }
                 }
             }
-        } 
+        }
         else if (transB == CblasTrans)
-        {   // case 2, where B only is transposed
+        {   // NT
             for(int k = 0; k < K; k++)
             {
                 for(int i = 0; i < M; i++)
                 {
+                    const double aval = alpha * A[(size_t)k * lda + i];
                     for(int j = 0; j < N; j++)
                     {
-                        C[j * ldc + i] += alpha * A[k * lda + i] * B[k * ldb + j]; // here K and N are inverted for B.
+                        C[(size_t)j * ldc + i] += aval * B[(size_t)k * ldb + j];
                     }
                 }
             }
@@ -212,28 +239,29 @@ int dgemm_myseq3( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
     } else if (transA == CblasTrans)
     {
         if (transB == CblasNoTrans)
-        {   // case 3 where A is transposed and B is not.
+        {   // TN
             for(int k = 0; k < K; k++)
             {
                 for(int i = 0; i < M; i++)
                 {
+                    const double aval = alpha * A[(size_t)i * lda + k];
                     for(int j = 0; j < N; j++)
                     {
-                        C[j * ldc + i] += alpha * A[i * lda + k] * B[j * ldb + k]; // here M and K are inversed for A.
+                        C[(size_t)j * ldc + i] += aval * B[(size_t)j * ldb + k];
                     }
                 }
             }
-        } 
+        }
         else if (transB == CblasTrans)
-        {
-            // case 4, both are transposed.
+        {   // TT
             for(int k = 0; k < K; k++)
             {
                 for(int i = 0; i < M; i++)
                 {
+                    const double aval = alpha * A[(size_t)i * lda + k];
                     for(int j = 0; j < N; j++)
                     {
-                        C[j * ldc + i] += alpha * A[i * lda + k] * B[k * ldb + j]; // M and K are inverted for A, K and N are inverted for B.
+                        C[(size_t)j * ldc + i] += aval * B[(size_t)k * ldb + j];
                     }
                 }
             }
@@ -249,33 +277,37 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                const int lda, const double *restrict B, const int ldb,
                const double beta, double *restrict C, const int ldc )
 {
+    (void)layout; // Column-major storage
     c_beta_init_helper(M, N, beta, ldc, C);
+    if (alpha == 0.0 || K == 0)
+        return ALGONUM_SUCCESS;
+
     if (transA == CblasNoTrans)
     {
         if (transB == CblasNoTrans)
-        {  // case 1, where A and B are not transposed
+        {   // NN
             for(int j = 0; j < N; j++)
             {
                 for(int k = 0; k < K; k++)
                 {
-                    register double bval = alpha * B[j * ldb + k];
+                    const double bval = alpha * B[(size_t)j * ldb + k];
                     for(int i = 0; i < M; i++)
                     {
-                        C[j * ldc + i] += A[k * lda + i] * bval;
+                        C[(size_t)j * ldc + i] += A[(size_t)k * lda + i] * bval;
                     }
                 }
             }
-        } 
+        }
         else if (transB == CblasTrans)
-        {   // case 2, where B only is transposed
+        {   // NT
             for(int j = 0; j < N; j++)
             {
                 for(int k = 0; k < K; k++)
                 {
-                    double bval = alpha * B[k * ldb + j];
+                    const double bval = alpha * B[(size_t)k * ldb + j];
                     for(int i = 0; i < M; i++)
                     {
-                        C[j * ldc + i] += A[k * lda + i] * bval; // here K and N are inverted for B.
+                        C[(size_t)j * ldc + i] += A[(size_t)k * lda + i] * bval;
                     }
                 }
             }
@@ -283,37 +315,49 @@ int dgemm_myseq4( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
     } else if (transA == CblasTrans)
     {
         if (transB == CblasNoTrans)
-        {   // case 3 where A is transposed and B is not.
-            for(int j = 0; j < N; j++)
-            {
-                for(int i = 0; i < M; i++)
-                {
-                    double acc = 0;
-                    for(int k = 0; k < K; k++)    
-                    {
-                        acc += A[i * lda + k] * B[j * ldb + k];
-                    }
-                    C[j * ldc + i] += alpha * acc ; // here M and K are inversed for A.
-                }
-            }
-        } 
-        else if (transB == CblasTrans)
-        {
-            // case 4, both are transposed.
+        {   // TN
             for(int j = 0; j < N; j++)
             {
                 for(int k = 0; k < K; k++)
                 {
-                    double bval = alpha * B[k * ldb + j];
+                    const double bval = alpha * B[(size_t)j * ldb + k];
                     for(int i = 0; i < M; i++)
                     {
-                        C[j * ldc + i] += A[i * lda + k] * bval; // M and K are inverted for A, K and N are inverted for B.
+                        C[(size_t)j * ldc + i] += A[(size_t)i * lda + k] * bval;
+                    }
+                }
+            }
+        }
+        else if (transB == CblasTrans)
+        {   // TT
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    const double bval = alpha * B[(size_t)k * ldb + j];
+                    for(int i = 0; i < M; i++)
+                    {
+                        C[(size_t)j * ldc + i] += A[(size_t)i * lda + k] * bval;
                     }
                 }
             }
         }
     }
     return ALGONUM_SUCCESS;
+}
+
+
+// Same loop selection as the original myseq_jki.
+// The selected kernel applies beta to C exactly once.
+int dgemm_myseq_adaptive( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+                          CBLAS_TRANSPOSE transB, const int M, const int N,
+                          const int K, const double alpha, const double *restrict A,
+                          const int lda, const double *restrict B, const int ldb,
+                          const double beta, double *restrict C, const int ldc )
+{
+    // NN, NT, TT, TN: JKI
+    return dgemm_myseq4(layout, transA, transB, M, N, K,
+                        alpha, A, lda, B, ldb, beta, C, ldc);
 }
 
 
@@ -330,39 +374,128 @@ int dgemm_vseq_naive( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                const int lda, const double *restrict B, const int ldb,
                const double beta, double *restrict C, const int ldc )
 {
+    // En stockage par lignes, on utilise (A B)^T = B^T A^T.
+    if(layout == CblasRowMajor)
+        return dgemm_vseq_naive(CblasColMajor, transB, transA, N, M, K,
+                                alpha, B, ldb, A, lda, beta, C, ldc);
+
+    if(M == 0 || N == 0)
+        return ALGONUM_SUCCESS;
+
     c_beta_init_helper(M, N, beta, ldc, C);
+    if(alpha == 0.0 || K == 0)
+        return ALGONUM_SUCCESS;
+
+    // On traite 4 lignes de C à la fois, puis les lignes restantes en scalaire.
     if (transA == CblasNoTrans)
     {
         if (transB == CblasNoTrans)
-        {  // case 1, where A and B are not transposed
+        {   // NN
             for(int j = 0; j < N; j++)
             {
                 for(int k = 0; k < K; k++)
                 {
                     int i = 0;
-                    register double bval = alpha * B[j * ldb + k];
+                    register double bval = alpha * B[(size_t)j * ldb + k];
                     __m256d vbval = _mm256_set1_pd(bval);
-                    for(; i + 3 < M; i+=4)
+                    for(; i <= M - 4; i+=4)
                     {
-                        // C[j * ldc + i] += A[k * lda + i] * bval; // B[j * ldb + k] => have k (K) elements in a column, and have (N) columns.
-                        __m256d a = _mm256_loadu_pd(&A[k * lda + i]);
-                        __m256d c = _mm256_loadu_pd(&C[j * ldc + i]);
+                        __m256d a = _mm256_loadu_pd(&A[(size_t)k * lda + i]);
+                        __m256d c = _mm256_loadu_pd(&C[(size_t)j * ldc + i]);
                         c = _mm256_fmadd_pd(a, vbval, c);
-                        _mm256_storeu_pd(&C[j * ldc + i], c);
+                        _mm256_storeu_pd(&C[(size_t)j * ldc + i], c);
                     }
                     for(; i < M; i++)
                     {
-                        C[j * ldc + i] += A[k * lda + i] * bval;
+                        C[(size_t)j * ldc + i] += A[(size_t)k * lda + i] * bval;
                     }
                 }
             }
-            return ALGONUM_SUCCESS;
-        } else 
-        {
-            return ALGONUM_NOT_IMPLEMENTED;
+        }
+        else
+        {   // NT : seul l'indice de B change.
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    int i = 0;
+                    register double bval = alpha * B[(size_t)k * ldb + j];
+                    __m256d vbval = _mm256_set1_pd(bval);
+                    for(; i <= M - 4; i+=4)
+                    {
+                        __m256d a = _mm256_loadu_pd(&A[(size_t)k * lda + i]);
+                        __m256d c = _mm256_loadu_pd(&C[(size_t)j * ldc + i]);
+                        c = _mm256_fmadd_pd(a, vbval, c);
+                        _mm256_storeu_pd(&C[(size_t)j * ldc + i], c);
+                    }
+                    for(; i < M; i++)
+                    {
+                        C[(size_t)j * ldc + i] += A[(size_t)k * lda + i] * bval;
+                    }
+                }
+            }
         }
     }
-    return ALGONUM_NOT_IMPLEMENTED;
+    else
+    {
+        if (transB == CblasNoTrans)
+        {   // TN : les 4 valeurs de A sont espacées de lda.
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    int i = 0;
+                    register double bval = alpha * B[(size_t)j * ldb + k];
+                    __m256d vbval = _mm256_set1_pd(bval);
+                    for(; i <= M - 4; i+=4)
+                    {
+                        __m256d a = _mm256_setr_pd(
+                            A[(size_t)i       * lda + k],
+                            A[(size_t)(i + 1) * lda + k],
+                            A[(size_t)(i + 2) * lda + k],
+                            A[(size_t)(i + 3) * lda + k]
+                        );
+                        __m256d c = _mm256_loadu_pd(&C[(size_t)j * ldc + i]);
+                        c = _mm256_fmadd_pd(a, vbval, c);
+                        _mm256_storeu_pd(&C[(size_t)j * ldc + i], c);
+                    }
+                    for(; i < M; i++)
+                    {
+                        C[(size_t)j * ldc + i] += A[(size_t)i * lda + k] * bval;
+                    }
+                }
+            }
+        }
+        else
+        {   // TT
+            for(int j = 0; j < N; j++)
+            {
+                for(int k = 0; k < K; k++)
+                {
+                    int i = 0;
+                    register double bval = alpha * B[(size_t)k * ldb + j];
+                    __m256d vbval = _mm256_set1_pd(bval);
+                    for(; i <= M - 4; i+=4)
+                    {
+                        __m256d a = _mm256_setr_pd(
+                            A[(size_t)i       * lda + k],
+                            A[(size_t)(i + 1) * lda + k],
+                            A[(size_t)(i + 2) * lda + k],
+                            A[(size_t)(i + 3) * lda + k]
+                        );
+                        __m256d c = _mm256_loadu_pd(&C[(size_t)j * ldc + i]);
+                        c = _mm256_fmadd_pd(a, vbval, c);
+                        _mm256_storeu_pd(&C[(size_t)j * ldc + i], c);
+                    }
+                    for(; i < M; i++)
+                    {
+                        C[(size_t)j * ldc + i] += A[(size_t)i * lda + k] * bval;
+                    }
+                }
+            }
+        }
+    }
+    return ALGONUM_SUCCESS;
 }
 
 
@@ -519,25 +652,28 @@ int dgemm_conf12x4(CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                    const int lda, const double *restrict B, const int ldb,
                    const double beta, double *restrict C, const int ldc)
 {
-    if (layout != CblasColMajor || transA != CblasNoTrans ||
-        transB != CblasNoTrans || M % 12 != 0 || N % 4 != 0)
-        return ALGONUM_NOT_IMPLEMENTED;
+    if (layout != CblasColMajor || transA != CblasNoTrans || transB != CblasNoTrans ||
+        M == 0 || N == 0 || K == 0 || alpha == 0.0)
+        return dgemm_vseq_naive(layout, transA, transB, M, N, K,
+                                alpha, A, lda, B, ldb, beta, C, ldc);
 
-    if (alpha == 0.0 || K == 0) {
-        if (beta != 1.0) {
-            for (int j = 0; j < N; ++j) {
-                for (int i = 0; i < M; ++i) {
-                    const size_t p = (size_t)j * ldc + i;
-                    C[p] = beta == 0.0 ? 0.0 : beta * C[p];
-                }
-            }
-        }
-        return ALGONUM_SUCCESS;
-    }
+    int M12 = M - M % 12;
+    int N4 = N - N % 4;
 
-    for (int j = 0; j < N; j += 4)
-        for (int i = 0; i < M; i += 12)
+    for (int j = 0; j < N4; j += 4)
+        for (int i = 0; i < M12; i += 12)
             micro_dgemm_12x4_optalpha(i, j, alpha, K, A, lda, B, ldb, C, ldc, beta);
+
+    // Lignes du bas, seulement pour les N4 premières colonnes.
+    if (M12 < M && N4 > 0)
+        dgemm_vseq_naive(layout, transA, transB, M - M12, N4, K,
+                        alpha, A + M12, lda, B, ldb, beta, C + M12, ldc);
+
+    // Colonnes de droite, sur toute la hauteur (coin compris).
+    if (N4 < N)
+        dgemm_vseq_naive(layout, transA, transB, M, N - N4, K,
+                        alpha, A, lda, B + (size_t)N4 * ldb, ldb,
+                        beta, C + (size_t)N4 * ldc, ldc);
 
     return ALGONUM_SUCCESS;
 }
@@ -620,24 +756,28 @@ int dgemm_conf8x6(CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
                   const int lda, const double *restrict B, const int ldb,
                   const double beta, double *restrict C, const int ldc)
 {
-    if (layout != CblasColMajor || transA != CblasNoTrans ||
-        transB != CblasNoTrans || M % 8 != 0 || N % 6 != 0)
-        return ALGONUM_NOT_IMPLEMENTED;
-    if (alpha == 0.0 || K == 0) {
-        if (beta != 1.0) {
-            for (int j = 0; j < N; ++j) {
-                for (int i = 0; i < M; ++i) {
-                    const size_t p = (size_t)j * ldc + i;
-                    C[p] = beta == 0.0 ? 0.0 : beta * C[p];
-                }
-            }
-        }
-        return ALGONUM_SUCCESS;
-    }
+    if (layout != CblasColMajor || transA != CblasNoTrans || transB != CblasNoTrans ||
+        M == 0 || N == 0 || K == 0 || alpha == 0.0)
+        return dgemm_vseq_naive(layout, transA, transB, M, N, K,
+                                alpha, A, lda, B, ldb, beta, C, ldc);
 
-    for (int j = 0; j < N; j += 6)
-        for (int i = 0; i < M; i += 8)
+    int M8 = M - M % 8;
+    int N6 = N - N % 6;
+
+    for (int j = 0; j < N6; j += 6)
+        for (int i = 0; i < M8; i += 8)
             micro_dgemm_8x6_optalpha(i, j, alpha, K, A, lda, B, ldb, C, ldc, beta);
+
+    // Lignes du bas, seulement pour les N6 premières colonnes.
+    if (M8 < M && N6 > 0)
+        dgemm_vseq_naive(layout, transA, transB, M - M8, N6, K,
+                        alpha, A + M8, lda, B, ldb, beta, C + M8, ldc);
+
+    // Colonnes de droite, sur toute la hauteur (coin compris).
+    if (N6 < N)
+        dgemm_vseq_naive(layout, transA, transB, M, N - N6, K,
+                        alpha, A, lda, B + (size_t)N6 * ldb, ldb,
+                        beta, C + (size_t)N6 * ldc, ldc);
 
     return ALGONUM_SUCCESS;
 }
@@ -709,6 +849,155 @@ int dgemm_blocked( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
     return ALGONUM_SUCCESS;
 }
 
+/* -------------- Blocking + microkernel --------------- */
+
+int dgemm_conf8x6_kblocked( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
+{
+    if (layout != CblasColMajor || transA != CblasNoTrans || transB != CblasNoTrans ||
+        M == 0 || N == 0 || K == 0 || alpha == 0.0)
+        return dgemm_vseq_naive(layout, transA, transB, M, N, K,
+                                alpha, A, lda, B, ldb, beta, C, ldc);
+
+    for (int kk = 0; kk < K; )
+    {
+        const int kb = imin(K - kk, KB);
+        const double beta_local = (kk == 0) ? beta : 1.0;
+
+        const double *A_panel = A + (size_t)kk * lda;
+        const double *B_panel = B + kk;
+
+        dgemm_conf8x6(layout, transA, transB, M, N, kb,
+                      alpha, A_panel, lda, B_panel, ldb, beta_local, C, ldc);
+        kk += kb;
+    }
+    return ALGONUM_SUCCESS;
+}
+
+int dgemm_conf8x6_mkblocked( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
+{
+    if (layout != CblasColMajor || transA != CblasNoTrans || transB != CblasNoTrans ||
+        M == 0 || N == 0 || K == 0 || alpha == 0.0)
+        return dgemm_vseq_naive(layout, transA, transB, M, N, K,
+                                alpha, A, lda, B, ldb, beta, C, ldc);
+
+    for(int mm = 0; mm < M; )
+    {
+        const int mb = imin(M - mm, MB);
+        for (int kk = 0; kk < K; )
+        {
+            const int kb = imin(K - kk, KB);
+            const double beta_local = (kk == 0) ? beta : 1.0;
+
+            const double *A_panel = A + (size_t)kk * lda + mm;
+            const double *B_panel = B + kk;
+            double *C_panel = C + mm;
+
+            dgemm_conf8x6(layout, transA, transB, mb, N, kb,
+                          alpha, A_panel, lda, B_panel, ldb, beta_local, C_panel, ldc);
+            kk += kb;
+        }
+        mm += mb;
+    }
+    return ALGONUM_SUCCESS;
+}
+
+int dgemm_conf8x6_kmblocked( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
+{
+    if (layout != CblasColMajor || transA != CblasNoTrans || transB != CblasNoTrans ||
+        M == 0 || N == 0 || K == 0 || alpha == 0.0)
+        return dgemm_vseq_naive(layout, transA, transB, M, N, K,
+                                alpha, A, lda, B, ldb, beta, C, ldc);
+
+    for (int kk = 0; kk < K; ) {
+        const int kb = imin(K - kk, KB);
+        const double beta_local = (kk == 0) ? beta : 1.0;
+        const double *B_panel = B + kk;
+
+        for (int mm = 0; mm < M; ) {
+            const int mb = imin(M - mm, MB);
+
+            const double *A_panel = A + (size_t)kk * lda + mm;
+            double *C_panel = C + mm;
+
+            // Les boucles j et i et les bordures sont déjà dans dgemm_conf8x6.
+            dgemm_conf8x6(layout, transA, transB, mb, N, kb,
+                          alpha, A_panel, lda, B_panel, ldb, beta_local, C_panel, ldc);
+            mm += mb;
+        }
+        kk += kb;
+    }
+    return ALGONUM_SUCCESS;
+}
+
+
+
+
+
+
+
+
+
+/* ----------------------------- Test packing ------------------------------------ */
+
+
+int dgemm_conf8x6_kmblocked_packed( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+               CBLAS_TRANSPOSE transB, const int M, const int N,
+               const int K, const double alpha, const double *restrict A,
+               const int lda, const double *restrict B, const int ldb,
+               const double beta, double *restrict C, const int ldc )
+{
+    if (layout != CblasColMajor || transA != CblasNoTrans || transB != CblasNoTrans ||
+        M == 0 || N == 0 || K == 0 || alpha == 0.0)
+        return dgemm_vseq_naive(layout, transA, transB, M, N, K,
+                                alpha, A, lda, B, ldb, beta, C, ldc);
+
+    // Un seul tampon pour tous les blocs de A.
+    double *A_panel = malloc((size_t)imin(M, MB) * imin(K, KB) * sizeof(double));
+    if (A_panel == NULL)
+        return dgemm_conf8x6_kmblocked(layout, transA, transB, M, N, K,
+                                      alpha, A, lda, B, ldb, beta, C, ldc);
+
+    for (int kk = 0; kk < K; ) {
+        const int kb = imin(K - kk, KB);
+        const double beta_local = (kk == 0) ? beta : 1.0;
+        const double *B_panel = B + kk;
+
+        for (int mm = 0; mm < M; ) {
+            const int mb = imin(M - mm, MB);
+            const double *A_src = &A[(size_t)kk * lda + mm];
+            double *C_panel = C + mm;
+
+            for (int k = 0; k < kb; k++)
+            {
+                for (int i = 0; i < mb; i++)
+                {
+                    A_panel[(size_t)k * mb + i] = A_src[(size_t)k * lda + i];
+                }
+            }
+
+            dgemm_conf8x6(layout, transA, transB, mb, N, kb,
+                          alpha, A_panel, mb, B_panel, ldb, beta_local, C_panel, ldc);
+            mm += mb;
+        }
+        kk += kb;
+    }
+    free(A_panel);
+    return ALGONUM_SUCCESS;
+}
+
+
 
 /**
  * @brief Registration function
@@ -739,6 +1028,11 @@ dgemm_myseq_init( void )
             .fctptr = dgemm_myseq4
         },
         {
+            .name   = "myseq_adaptive",
+            .helper = "Sequential DGEMM adaptive (JIK for TN, JKI otherwise)",
+            .fctptr = dgemm_myseq_adaptive
+        },
+        {
             .name   = "myseq_avx",
             .helper = "Sequential DGEMM naive AVX2",
             .fctptr = dgemm_vseq_naive
@@ -757,6 +1051,26 @@ dgemm_myseq_init( void )
             .name   = "myseq_blocked",
             .helper = "Sequential DGEMM cache blocking",
             .fctptr = dgemm_blocked
+        },
+        {
+            .name   = "myseq_8x6_kblocked",
+            .helper = "Sequential DGEMM K cache blocking + register blocking 8x6",
+            .fctptr = dgemm_conf8x6_kblocked
+        },
+        {
+            .name   = "myseq_8x6_mkblocked",
+            .helper = "Sequential DGEMM MK cache blocking + register blocking 8x6",
+            .fctptr = dgemm_conf8x6_mkblocked
+        },
+        {
+            .name   = "myseq_8x6_kmblocked",
+            .helper = "Sequential DGEMM KM cache blocking + register blocking 8x6",
+            .fctptr = dgemm_conf8x6_kmblocked
+        },
+        {
+            .name   = "myseq_Apacked",
+            .helper = "Sequential DGEMM 8x6 + A packing",
+            .fctptr = dgemm_conf8x6_kmblocked_packed
         }
     };
 

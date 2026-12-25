@@ -18,8 +18,26 @@ Sur le cluster depuis la racine du projet, dans une allocation Slurm
   python3 scripts/dgemm.py run --versions seq vendor --sizes 128 256 --name essai
   python3 scripts/dgemm.py run --versions vendor --M 128 256 --N 512 512 --K 256 512 --dry-run
 
+Les listes M/N/K et MB/KB/NB suivent la même règle dans chaque groupe.
+Par défaut, on associe les valeurs de même position (listes de même longueur).
+Avec --cartesian, les longueurs sont libres et on teste toutes les combinaisons.
+  python3 scripts/dgemm.py run --versions vendor --M 128 256 --N 512 --K 256 512 --cartesian --dry-run
+Chaque problème est testé avec chaque triplet de blocs pour myseq_blocked.
+Les tailles de --sizes restent des tailles de base, avec les formes de --shapes.
+
+Réglage cartésien de myseq_blocked sur le cluster (une seule campagne)
+  python3 scripts/dgemm.py run --wrapper scripts/guix-seq.sh --name tune_nn --versions myseq_blocked --sizes 768 1500 --cartesian --MB 64 128 256 --KB 32 64 128 --NB 32 64 128
+  python3 scripts/dgemm.py run --wrapper scripts/guix-seq.sh --name compare_nn --versions myseq_adaptive myseq_blocked vendor --sizes 256 512 1000 1280 1792 2048 --best-from tune_nn
+  Score = 100 fois la moyenne géométrique des débits relatifs au meilleur bloc
+  de chaque cas. Tous les problèmes ont le même poids. Un seul triplet est
+  choisi pour la comparaison. Les autres versions sont mesurées une seule
+  fois par problème. Pour une reprise, répéter le premier appel avec --resume
+  dans la même allocation, en gardant le binaire et l'environnement inchangés.
+
 Sur la machine locale, après adaptation du chemin distant si nécessaire
   python3 scripts/dgemm.py fetch --name essai --remote plafrim:proj-HPC/mini-chameleon
+  python3 scripts/dgemm.py fetch --name tune_nn
+  python3 scripts/dgemm.py plot --name tune_nn --kind bar --x MB --group KB --facet NB n --save-as blocks
   python3 scripts/dgemm.py plot --name essai --columns
   python3 scripts/dgemm.py plot --name essai --kind line --x n --y mean --group version
 
@@ -28,6 +46,8 @@ CSV déjà disponible sur la machine locale
   python3 scripts/dgemm.py plot --csv dgemm.csv --x M --filter N=1024 --filter K=1024
 """
 import math
+import hashlib
+import random
 import tempfile
 import argparse
 import csv
@@ -41,9 +61,7 @@ import statistics
 import subprocess
 import sys
 
-DEFAULT_SIZES = [24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256,
-         320, 384, 448, 512, 640, 768, 832, 896, 960, 1024, 1056, 1152,
-         1280, 1536, 1792, 2048]
+DEFAULT_SIZES = [256, 512, 1280, 1792, 2048]
 RATE = re.compile(r'([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?)\s*GFlops?(?:/s)?\b', re.I)
 CSV = "dgemm.csv"
 DEFAULT_OUT = Path.home() / "mini-chameleon" / "plots"
@@ -143,9 +161,38 @@ def launch(a, threads):
     return cmd, env, cpus
 
 
+MATRIX_DIMS = ("M", "N", "K")
+BLOCK_DIMS = ("MB", "KB", "NB")
+
+
+def validate_axes(a, names):
+    """Valider les listes avant le premier srun, sans développer le produit."""
+    axes = [getattr(a, name) for name in names]
+    flags = ", ".join("--" + name for name in names)
+    if not all(axes):
+        raise ValueError(f"Fournir ensemble {flags}.")
+    if any(min(axis) <= 0 for axis in axes):
+        raise ValueError(f"Valeurs strictement positives requises pour {flags}.")
+    if a.cartesian:
+        for name, axis in zip(names, axes):
+            if len(set(axis)) != len(axis):
+                raise ValueError(f"Valeur répétée dans --{name} avec --cartesian.")
+    else:
+        if len(set(map(len, axes))) != 1:
+            raise ValueError(f"Listes de même longueur requises pour {flags}. "
+                             "Ajouter --cartesian pour tester toutes les combinaisons.")
+        if len(set(zip(*axes))) != len(axes[0]):
+            raise ValueError(f"Triplet répété dans {flags}.")
+
+
+def triplets(a, names):
+    axes = [getattr(a, name) for name in names]
+    return product(*axes) if a.cartesian else zip(*axes)
+
+
 def cases(a):
     if a.M is not None:
-        for triplet in zip(a.M, a.N, a.K):
+        for triplet in triplets(a, MATRIX_DIMS):
             yield 1, triplet
     else:
         for size in a.sizes:
@@ -153,76 +200,251 @@ def cases(a):
                 yield size, tuple(size * x for x in shape)
 
 
+# ----- Cache blocking : une grille, une campagne, un CSV -----
+
+def best_from(name):
+    """Relire le meilleur triplet sur la machine de lancement."""
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", name):
+        raise ValueError("Nom de campagne invalide pour --best-from.")
+    path = Path("campaigns") / name / CSV
+    fields, rows = read_results(path, [])
+    if not set((*BLOCK_DIMS, "rank", "version")).issubset(fields):
+        raise ValueError(f"{path} ne contient pas de classement de blocs.")
+    best = {tuple(int(r[k]) for k in BLOCK_DIMS) for r in rows
+            if r["version"] == "myseq_blocked" and r["rank"] == "1"}
+    if len(best) != 1 or min(next(iter(best))) < 1:
+        raise ValueError(f"Triplet de rang 1 absent ou ambigu dans {path}.")
+    return best.pop()
+
+
+def block_grid(a):
+    dims = [a.MB, a.KB, a.NB]
+    if not any(dims) and a.best_from is None:
+        return []
+    if set(BLOCK_KEYS).intersection((*a.overrides, *a.unset)):
+        raise ValueError("Ne pas combiner les options de blocs avec --env/--unset BLOCKSIZE_*.")
+    if not a.check_env and "myseq_blocked" not in a.versions:
+        raise ValueError("Inclure myseq_blocked dans --versions pour les options de blocs.")
+    if a.best_from is not None:
+        if any(dims):
+            raise ValueError("--best-from remplace --MB, --KB et --NB.")
+        best = best_from(a.best_from)
+        print(f"Campagne {a.best_from} : MB={best[0]}, KB={best[1]}, NB={best[2]}")
+        return [best]
+    validate_axes(a, BLOCK_DIMS)
+    return list(triplets(a, BLOCK_DIMS))
+
+
+def rank_blocks(rows):
+    """Même poids pour chaque problème. Une seule note globale par triplet."""
+    values = {}
+    peaks = {}
+    for row in rows:
+        if row["version"] != "myseq_blocked":
+            continue
+        block = tuple(int(row[k]) for k in BLOCK_DIMS)
+        case = tuple(row[k] for k in ("n", "M", "N", "K", "threads", "transA", "transB"))
+        p = number(row["mean"], "mean")
+        per_case = values.setdefault(block, {})
+        if p <= 0 or case in per_case:
+            raise ValueError("Mesure invalide ou dupliquée pour le classement.")
+        per_case[case] = p
+        peaks[case] = max(peaks.get(case, 0), p)
+    scores = {}
+    for block, data in values.items():
+        if data.keys() != peaks.keys():
+            raise ValueError("Grille de mesures incomplète.")
+        # Moyenne géométrique des performances relatives à la meilleure du cas.
+        scores[block] = 100 * math.exp(statistics.mean(
+            math.log(data[k] / peaks[k]) for k in peaks))
+    order = sorted(scores, key=lambda b: (-scores[b], b))
+    ranks = {block: i for i, block in enumerate(order, 1)}
+    print("Rang    MB    KB    NB    Score / 100")
+    for mb, kb, nb in order:
+        block = (mb, kb, nb)
+        print(f"{ranks[block]:4} {mb:5} {kb:5} {nb:5}    {scores[block]:7.3f}")
+    for row in rows:
+        if row["version"] == "myseq_blocked":
+            block = tuple(int(row[k]) for k in BLOCK_DIMS)
+            row.update(rank=ranks[block], score=scores[block])
+
+
+def prepare_step(a, threads, block):
+    """Préparer et vérifier le même environnement que celui des mesures."""
+    cmd, env, cpus = launch(a, threads)
+    if block:
+        env.update(zip(BLOCK_KEYS, map(str, block)))
+    elif a.blocks:
+        # Les témoins ne doivent pas hériter des blocs exportés dans le shell.
+        for key in BLOCK_KEYS:
+            env.pop(key, None)
+    keys = TRACK if not a.wrapper else (*TRACK[:7], *a.overrides)
+    if block:
+        keys = (*keys, *BLOCK_KEYS)
+    settings = {k: env[k] for k in keys if k in env and k in TRACK}
+    print(shlex.join(cmd), settings, flush=True)
+    if a.dry_run:
+        hosts = "simulation"
+    elif a.wrapper:
+        hosts = check_wrapped(a, cmd, env, settings)
+    else:
+        probe = cmd + [sys.executable, "-c", PROBE, str(a.exe), *TRACK,
+                       "SLURM_JOB_ID", "SLURM_CPUS_PER_TASK", "GUIX_ENVIRONMENT"]
+        raw = subprocess.check_output(probe, env=env, text=True)
+        tasks = [json.loads(line[line.index("{"):]) for line in raw.splitlines() if "{" in line]
+        if len(tasks) != a.ntasks:
+            sys.exit("Nombre de tâches inattendu pendant la vérification.\n" + raw)
+        for task in tasks:
+            print(task, flush=True)
+            if not task["executable"] or any(task["env"][k] != v for k,v in settings.items()):
+                sys.exit("Vérifier le chemin partagé et les variables reçues sur ce nœud.")
+        hosts = ",".join(sorted({task["host"] for task in tasks}))
+    return cmd, env, cpus, hosts, settings
+
+
+def plan(a):
+    # Une seule exécution des témoins, quel que soit le nombre de triplets.
+    blocks = list(a.blocks)
+    if a.cartesian and len(blocks) > 1:
+        random.Random(42).shuffle(blocks)
+    for size, (m, n, k) in cases(a):
+        for t, case, v in product(a.threads, a.trans or ["NN"], a.versions):
+            for block in (blocks if v == "myseq_blocked" and blocks else [None]):
+                yield size, m, n, k, t, case, v, block
+
+
 def bench(a):
     dest = a.campaign / CSV
     if not a.dry_run and not os.getenv("SLURM_JOB_ID"):
         sys.exit("Allocation absente. Vérifier SLURM_JOB_ID dans le shell de lancement.")
     if not a.dry_run and not os.access(a.exe, os.X_OK):
-        sys.exit(f"Exécutable absent ou non exécutable : {a.exe}. Vérifier --build ou --exe.")
-    configs = []
-    for t in a.threads:
-        cmd, env, cpus = launch(a, t)
-        keys = TRACK if not a.wrapper else tuple(dict.fromkeys((*TRACK[:7], *a.overrides)))
-        settings = {k:env[k] for k in keys if k in env and k in TRACK}
-        if a.wrapper:
-            for k in a.overrides.keys() - set(TRACK):
-                print(f"{k} est transmis au wrapper, sans contrôle de sa valeur dans le conteneur.")
-        print(shlex.join(cmd), settings, flush=True)
-        hosts = "simulation"
-        if a.wrapper and not a.dry_run:
-            hosts = check_wrapped(a, cmd, env, settings)
-        elif not a.dry_run:
-            probe = cmd + [sys.executable, "-c", PROBE, str(a.exe), *TRACK,
-                           "SLURM_JOB_ID", "SLURM_CPUS_PER_TASK", "GUIX_ENVIRONMENT"]
-            raw = subprocess.check_output(probe, env=env, text=True)
-            tasks = [json.loads(line[line.index("{"):]) for line in raw.splitlines() if "{" in line]
-            if len(tasks) != a.ntasks:
-                sys.exit("Nombre de tâches inattendu pendant la vérification.\n" + raw)
-            for task in tasks:
-                print(task, flush=True)
-                if not task["executable"] or any(task["env"][k] != v for k,v in settings.items()):
-                    sys.exit("Vérifier le chemin partagé et les variables reçues sur ce nœud.")
-            hosts = ",".join(sorted({task["host"] for task in tasks}))
-        configs.append((t, cmd, env, cpus, hosts, settings))
+        sys.exit(f"Exécutable absent ou non exécutable : {a.exe}. Vérifier --exe.")
+    if a.wrapper:
+        for key in a.overrides.keys() - set(TRACK):
+            print(f"{key} est transmis au wrapper, sans contrôle de sa valeur dans le conteneur.")
     if a.check_env:
+        for t, block in product(a.threads, a.blocks or [None]):
+            prepare_step(a, t, block)
         return
+
+    count = a.iters + a.warmup
+    sweep = len(a.blocks) > 1
+    if a.M is None:
+        problems = len(a.sizes) * len(a.shapes)
+    elif a.cartesian:
+        problems = len(a.M) * len(a.N) * len(a.K)
+    else:
+        problems = len(a.M)
+    # Les témoins sont indépendants des paramètres de blocage.
+    calls = problems * len(a.threads) * len(a.trans or ["NN"]) * (
+        len(a.versions) + max(0, len(a.blocks) - 1))
+    if a.M is not None or a.blocks:
+        summary = ["Produit cartésien" if a.cartesian else "Association par position",
+                   f"Problèmes (M, N, K) = {problems}"]
+        if a.blocks:
+            summary.append(f"Triplets de blocs (MB, KB, NB) = {len(a.blocks)}")
+        summary.append(f"Appels à perf_dgemm = {calls}")
+        print(" | ".join(summary), flush=True)
+    fields = ("host n M N K version mean stdev warmup threads cpus_per_task nodes ntasks "
+              "cpu_bind mpi job exe wrapper environment explicit transA transB").split()
+    if a.blocks:
+        fields.extend((*BLOCK_DIMS, "rank", "score"))
+    fields.extend(f"run{i+1}" for i in range(a.iters))
+
+    # Un seul fichier de travail par campagne. La reprise conserve les lignes complètes.
+    tmp = dest.with_suffix("." + os.getenv("SLURM_JOB_ID", "dry") + ".part")
+    done = 0
     if not a.dry_run:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix("." + os.environ["SLURM_JOB_ID"] + ".part")
-    with (open(os.devnull,"w") if a.dry_run else tmp.open("w", newline="")) as f:
+    if not a.dry_run and not sweep and tmp.with_suffix(".resume").exists():
+        raise ValueError("Grille interrompue sous ce nom. Choisir un autre --name pour cette mesure.")
+    if sweep:
+        if not a.dry_run:
+            # La signature identifie le protocole sans stocker les valeurs de --env en clair.
+            # La liste des blocs est déjà incluse. Conserver la compatibilité des
+            # anciennes grilles --sizes lors de la reprise avec --cartesian.
+            params = {k: v for k, v in vars(a).items() if k not in ("resume", "cartesian")}
+            if a.cartesian and a.M is not None:
+                params["cartesian"] = True
+            signature = hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()
+            meta = tmp.with_suffix(".resume")
+            if a.resume:
+                if not tmp.is_file() or not meta.is_file() or meta.read_text() != signature:
+                    raise ValueError("Reprise impossible. Vérifier le nom, les options et l'allocation.")
+                with tmp.open(newline="") as stream:
+                    old = csv.DictReader(stream, strict=True)
+                    if old.fieldnames != fields:
+                        raise ValueError("Format du CSV partiel incompatible.")
+                    for r in old:
+                        if None in r or None in r.values():
+                            raise ValueError("Ligne incomplète dans le CSV partiel.")
+                        done += 1
+                print(f"Reprise après {done} mesures terminées.")
+            elif tmp.exists():
+                raise ValueError("Campagne interrompue. Ajouter --resume ou choisir un autre --name.")
+            else:
+                meta.write_text(signature)
+
+    # Un diagnostic par paire (threads, blocs), à la première utilisation.
+    configs = {}
+    mode = "a" if a.resume else "w"
+    with (open(os.devnull, "w") if a.dry_run else tmp.open(mode, newline="")) as f:
         writer = csv.writer(f)
-        writer.writerow(["host","n","M","N","K","version","mean","stdev","warmup",
-                         "threads","cpus_per_task","nodes","ntasks","cpu_bind","mpi",
-                         "job","exe","wrapper","environment","explicit","transA","transB"] +
-                        [f"run{i+1}" for i in range(a.iters)])
-        for size, (m,n,k) in cases(a):
-            for t, cmd, env, cpus, hosts, settings in configs:
-                for case, v in product(a.trans or ["NN"], a.versions):
-                    count = a.iters + a.warmup
-                    call = cmd + [str(a.exe), "-v", v, "-i", str(count),
-                                  "-M", str(m), "-N", str(n), "-K", str(k), *trans_flags(case)]
-                    if a.dry_run:
-                        print(shlex.join(call))
-                        continue
-                    out = subprocess.check_output(call, text=True, env=env)
-                    if re.search(r"not[ _-]+implemented", out, re.I):
-                        sys.exit(f"{v} ne prend pas en charge le cas {case}.\n{out}")
-                    check_trans(out, case, call, required=a.trans is not None)
-                    rates = [float(x.replace(",", ".")) for x in RATE.findall(out)]
-                    if len(rates) != count or any(x <= 0 for x in rates) or "FAIL" in out:
-                        sys.exit(f"{shlex.join(call)}\nAttendu : {count} mesures au total "
-                                 "(un seul rang doit afficher les performances).\n" + out)
-                    warm, values = rates[:a.warmup], rates[a.warmup:]
-                    avg = statistics.mean(values)
-                    writer.writerow([hosts,size,m,n,k,v,avg,statistics.stdev(values),
-                                     warm[0] if len(warm)==1 else json.dumps(warm),
-                                     t,cpus,a.nodes,a.ntasks,a.cpu_bind,a.mpi,
-                                     env["SLURM_JOB_ID"],a.exe,a.wrapper or "",json.dumps(settings),int(bool(a.M)),*case,*values])
-                    f.flush()
-                    print(f"{v} {case} {m}×{n}×{k} OMP={t} : {avg:.3f} GFLOP/s", flush=True)
+        if not a.resume:
+            writer.writerow(fields)
+            f.flush()
+        for index, (size, m, n, k, t, case, v, block) in enumerate(plan(a)):
+            if index < done:
+                continue
+            if (t, block) not in configs:
+                configs[t, block] = prepare_step(a, t, block)
+            cmd, env, cpus, hosts, settings = configs[t, block]
+            call = cmd + [str(a.exe), "-v", v, "-i", str(count),
+                          "-M", str(m), "-N", str(n), "-K", str(k), *trans_flags(case)]
+            if a.dry_run:
+                extra = [f"{k}={env[k]}" for k in BLOCK_KEYS] if block else []
+                print(shlex.join(extra + call))
+                continue
+            out = subprocess.check_output(call, text=True, env=env)
+            if re.search(r"not[ _-]+implemented", out, re.I):
+                sys.exit(f"{v} ne prend pas en charge le cas {case}.\n{out}")
+            check_trans(out, case, call, required=a.trans is not None)
+            rates = [float(x.replace(",", ".")) for x in RATE.findall(out)]
+            if len(rates) != count or any(not math.isfinite(x) or x <= 0 for x in rates) or "FAIL" in out:
+                sys.exit(f"{shlex.join(call)}\nAttendu : {count} mesures au total "
+                         "(un seul rang doit afficher les performances).\n" + out)
+            warm, values = rates[:a.warmup], rates[a.warmup:]
+            avg = statistics.mean(values)
+            row = [hosts, size, m, n, k, v, avg, statistics.stdev(values),
+                   warm[0] if len(warm)==1 else json.dumps(warm),
+                   t, cpus, a.nodes, a.ntasks, a.cpu_bind, a.mpi, env["SLURM_JOB_ID"],
+                   a.exe, a.wrapper or "", json.dumps(settings), int(a.M is not None), *case]
+            if a.blocks:
+                row.extend([*(block or ("", "", "")), "", ""])
+            writer.writerow(row + values)
+            f.flush()
+            label = f" MB/KB/NB={block}" if block else ""
+            print(f"{v} {case} {m}×{n}×{k} OMP={t}{label} : {avg:.3f} GFLOP/s", flush=True)
     if a.dry_run:
         return
-    if a.name:
+    if sweep:
+        _, rows = read_results(tmp, [])
+        if len(rows) != calls:
+            raise ValueError("Nombre de mesures incorrect pour le classement.")
+        rank_blocks(rows)
+        ranked = tmp.with_suffix(".ranked")
+        with ranked.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+        if a.name:
+            os.link(ranked, dest)
+            ranked.unlink()
+        else:
+            ranked.replace(dest)
+        meta.unlink()
+        tmp.unlink()
+    elif a.name:
         os.link(tmp, dest)
         tmp.unlink()
     else:
@@ -403,6 +625,7 @@ def plot_label(field):
         return f"Run {run[1]}"
     return {
         "version": "Implementation", "n": "Base size n", "shape": "Matrix shape",
+        "rank": "Rank", "score": "Relative score (out of 100)",
         "mean": "Mean performance", "stdev": "Standard deviation",
         "warmup": "Warm-up performance", "threads": "OpenMP threads",
         "ntasks": "Slurm tasks", "nodes": "Nodes", "cpus_per_task": "CPUs per task",
@@ -622,9 +845,37 @@ def plot_csv(args):
             sample = ", ".join(v or "(vide)" for v in vals[:4])
             print(f"{col:18} {len(vals):4}  {sample[:80]}{' …' if len(vals)>4 or len(sample)>80 else ''}")
         return
+    # Grille de réglage carrée : éviter une légende de 27 courbes.
+    auto_grid = (
+        not (args.x or args.group or args.facet)
+        and set((*BLOCK_DIMS, "rank", "n")).issubset(fields)
+        and all(r.get("version") == "myseq_blocked" and r["rank"]
+                and r.get("M") == r.get("N") == r.get("K") == r["n"] for r in rows)
+        and len({r["rank"] for r in rows}) > 1
+        and len({(r.get("threads"), r.get("transA"), r.get("transB")) for r in rows}) == 1
+    )
+    if auto_grid:
+        counts = {k: len({r[k] for r in rows}) for k in BLOCK_DIMS}
+        if math.prod(counts.values()) == len({r["rank"] for r in rows}):
+            axes = [k for k in BLOCK_DIMS if counts[k] > 1]
+            args.x, args.group = axes[:1], axes[1:2]
+            args.facet = axes[2:] + ["n"]
+        else:
+            # Blocs associés par position ou sélection partielle de la grille.
+            # Une barre par triplet mesuré, sans cases vides pour les autres.
+            args.x, args.group, args.facet = list(BLOCK_DIMS), [], ["n"]
+    args.kind = args.kind or ("bar" if auto_grid else "line")
     x, args.group, facet = choose_axes(args, fields, rows)
     panels = make_panels(rows, x, args.group, facet, args)
     series = list(dict.fromkeys(s for p in panels.values() for s in p))
+    # Les essais sont mélangés à l'exécution. Retrouver l'ordre numérique des blocs.
+    if any(c in BLOCK_DIMS for c in facet + args.group):
+        def dim_key(values):
+            return tuple(map(int, values))
+        if all(all(v.isdigit() for v in group) for group in series):
+            series.sort(key=dim_key)
+        if all(all(v.isdigit() for v in panel) for panel in panels):
+            panels = dict(sorted(panels.items(), key=lambda p: dim_key(p[0])))
     if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", args.save_as):
         raise ValueError("--save-as attend un nom simple sans chemin.")
     try:
@@ -648,7 +899,10 @@ def plot_csv(args):
             fig.suptitle(title, fontsize=16, fontweight="bold", color="#162D45")
         # Indiquer les paramètres fixes utiles pour relire la figure hors du script.
         notes = []
-        for field in ("M", "N", "K", "threads", "ntasks"):
+        fixed_fields = ["M", "N", "K", "threads", "ntasks"]
+        if auto_grid:
+            fixed_fields.extend(BLOCK_DIMS)
+        for field in fixed_fields:
             if field in fields and field not in x + args.group + facet:
                 vals = {r[field] for r in rows}
                 if len(vals) == 1:
@@ -752,7 +1006,7 @@ def setup_completion(parser, run, draw):
         root = (parsed_args.out or DEFAULT_OUT).expanduser()
         path = (parsed_args.csv or root / (parsed_args.name or "") / CSV).expanduser()
         # Avant le choix d'une campagne, suggérer les colonnes classiques.
-        names = "M N K n version mean stdev threads ntasks nodes transA transB run1 run2 run3 run4".split()
+        names = "M N K n version mean stdev threads ntasks nodes transA transB MB KB NB rank score run1 run2 run3 run4".split()
         try:
             if path.is_file():
                 with path.open(newline="", encoding="utf-8-sig") as f:
@@ -781,8 +1035,9 @@ def setup_completion(parser, run, draw):
     def versions(parsed_args, **_):
         # Suggestions uniquement. Ne pas lancer perf_dgemm ou srun sur Tab.
         known = ("myseq_8x6", "myseq_12x4", "myseq_blocked", "myseq_avx",
-                 "myseq_ijk", "myseq_jik", "myseq_kij", "myseq_jki",
-                 "vendor", "seq", "omp", "omp-t", "mpi", "starpu")
+                 "myseq_ijk", "myseq_jik", "myseq_kij", "myseq_jki", "myseq_adaptive",
+                 "vendor", "seq", "omp", "omp-t", "mpi", "starpu", "myseq_8x6_kblocked",
+                 "myseq_8x6_mkblocked", "myseq_8x6_kmblocked", "myseq_Apacked")
         return [v for v in known if v not in (parsed_args.versions or [])]
 
     for option in draw._actions:
@@ -793,6 +1048,8 @@ def setup_completion(parser, run, draw):
     for option in run._actions:
         if option.dest == "versions":
             option.completer = versions
+        elif option.dest == "best_from":
+            option.completer = lambda **_: sorted(p.parent.name for p in Path("campaigns").glob("*/dgemm.csv"))
     argcomplete.autocomplete(parser, always_complete_options=False)
     sys.exit(0)
 
@@ -802,19 +1059,24 @@ def main():
     sub = parser.add_subparsers(dest="action",required=True)
     run = sub.add_parser("run",help="Mesurer ou vérifier le lancement",allow_abbrev=False,
         description="Mesure : fournir --versions et choisir --sizes, --default-sizes ou les trois dimensions --M --N --K. Diagnostic seul : --check-env.",
-        epilog="Exemple : python3 scripts/dgemm.py run --versions seq vendor --sizes 128 512 --name naive")
+        epilog="Exemple : python3 scripts/dgemm.py run --versions vendor --M 128 256 --N 512 --K 256 512 --cartesian --dry-run")
     run.add_argument("--versions",nargs="+",help="Noms passés à perf_dgemm -v")
     run.add_argument("--trans", nargs="+", type=str.upper, choices=TRANS,
                      help="Cas à mesurer dans l'ordre A, B. N = normal, T = transposé. Par défaut NN.")
     run.add_argument("--seq",help=argparse.SUPPRESS)
     run.add_argument("--vendor",help=argparse.SUPPRESS)
-    run.add_argument("--sizes",type=int,nargs="+",help="Tailles de base n")
-    run.add_argument("--default-sizes",action="store_true",help="Balayage prédéfini de 24 à 2048")
+    run.add_argument("--sizes",type=int,nargs="+",help="Tailles de base n, inchangées avec --cartesian")
+    run.add_argument("--cartesian", action="store_true",
+                     help="Tester toutes les combinaisons dans M/N/K et dans MB/KB/NB. "
+                          "Par défaut, association par position dans chaque groupe (listes de même longueur). "
+                          "Chaque problème est testé avec chaque triplet de blocs pour myseq_blocked.")
+    run.add_argument("--default-sizes",action="store_true",help=f"Tailles prédéfinies : {DEFAULT_SIZES}")
     group = run.add_mutually_exclusive_group()
     group.add_argument("--shapes",nargs="+",type=shape,metavar="MxNxK",help="Multiplicateurs, défaut 1x1x1")
     group.add_argument("--square",action="store_true",help="Matrices carrées (par défaut)")
-    for key in "MNK":
-        run.add_argument("--"+key, type=int, nargs="+", help="Dimensions associées par position, fournir M, N et K.")
+    for key in MATRIX_DIMS:
+        run.add_argument("--"+key, type=int, nargs="+",
+                         help=f"Valeurs de {key}. Fournir M, N et K ensemble. Voir --cartesian.")
     run.add_argument("--iters",type=int,default=4,help="Mesures conservées (4)")
     run.add_argument("--warmup",type=int,default=1,help="Mesures initiales écartées (1)")
     run.add_argument("--wrapper",type=Path,help="Script Bash exécuté par srun avant le binaire, par exemple ./guix-seq.sh")
@@ -827,6 +1089,12 @@ def main():
     run.add_argument("--cpus-per-task",type=int,help="Défaut : max(threads OpenMP, threads BLAS)")
     run.add_argument("--cpu-bind",default="cores")
     run.add_argument("--mpi",help="Plugin srun, voir srun --mpi=list")
+    blocks = run.add_argument_group("Cache blocking de myseq_blocked")
+    for dim in BLOCK_DIMS:
+        blocks.add_argument("--"+dim, "--"+dim.lower(), dest=dim, type=int, nargs="+", metavar="N",
+                            help=f"Valeurs de BLOCKSIZE_{dim}. Fournir MB, KB et NB ensemble. Voir --cartesian.")
+    blocks.add_argument("--best-from", metavar="NOM", help="Réutiliser le triplet classé premier dans campaigns/NOM/dgemm.csv.")
+    blocks.add_argument("--resume", action="store_true", help="Reprendre une grille interrompue avec les mêmes options et le même job.")
     run.add_argument("--threads",type=int,nargs="+",default=[1],help="Valeurs OMP_NUM_THREADS (1)")
     run.add_argument("--blas-threads",type=int,default=1,help="OpenBLAS, MKL et BLIS (1)")
     run.add_argument("--omp-places")
@@ -851,6 +1119,8 @@ def main():
   %(prog)s --csv dgemm.csv --x M --filter N=1024 --filter K=1024 --error stdev
   %(prog)s --name scaling --x threads --group version --facet M N K --xscale log2
   %(prog)s --name transpo --x n --group version --facet transA transB
+  %(prog)s --name tune_nn --kind bar --x MB --group KB --facet NB n --error stdev
+  %(prog)s --name tune_nn --filter rank=1,2,3 --x n --group version
 
 Un triplet M N K constitue une catégorie dans l'ordre du CSV.
 Une colonne X numérique est triée par valeur. Un filtre ne modifie jamais le CSV.
@@ -858,8 +1128,8 @@ Les points ambigus exigent un filtre ou un regroupement supplémentaire.""")
     draw.add_argument("--csv", type=Path, help="Fichier local direct au lieu du CSV de campagne")
     draw.add_argument("--out", type=Path, help="Racine des campagnes (défaut ~/mini-chameleon/plots) ou dossier de sortie avec --csv")
     draw.add_argument("--columns", action="store_true", help="Lister les colonnes et des exemples de valeurs, sans tracé")
-    draw.add_argument("--kind", "--type", choices=["line","bar","scatter"], default="line",
-                      help="Courbes (défaut), barres groupées ou points")
+    draw.add_argument("--kind", "--type", choices=["line","bar","scatter"],
+                      help="Courbes (défaut), barres groupées (grille de blocs) ou points")
     draw.add_argument("-x", "--x", nargs="+", metavar="COL", help="Une colonne ou plusieurs pour un axe combiné")
     draw.add_argument("-y", "--y", default="mean", metavar="COL", help="Colonne numérique (défaut mean)")
     draw.add_argument("--group", "--hue", nargs="+", metavar="COL", help="Une série par combinaison, par exemple version threads")
@@ -891,16 +1161,13 @@ Les points ambigus exigent un filtre ou un regroupement supplémentaire.""")
             a.versions = [a.seq or "seq",a.vendor or "vendor"]
         if not a.check_env and not a.versions:
             run.error("Préciser --versions seq vendor (ou une autre liste).")
-        dims = [a.M, a.N, a.K]
-        if any(d is not None for d in dims):
-            if any(d is None for d in dims):
-                run.error("Fournir --M, --N et --K ensemble.")
+        if any(getattr(a, name) is not None for name in MATRIX_DIMS):
             if a.sizes or a.default_sizes or a.shapes or a.square:
                 run.error("Dimensions incompatibles avec les options de taille ou de forme.")
-            if not (len(a.M) == len(a.N) == len(a.K)):
-                run.error("--M, --N et --K doivent avoir la même longueur.")
-            if any(x <= 0 for d in dims for x in d):
-                run.error("Toutes les dimensions doivent être strictement positives.")
+            try:
+                validate_axes(a, MATRIX_DIMS)
+            except ValueError as exc:
+                run.error(str(exc))
         elif not a.check_env:
             if bool(a.sizes)==a.default_sizes:
                 run.error("Choisir --sizes 128 256, --default-sizes ou --M ... --N ... --K ...")
@@ -948,7 +1215,13 @@ Les points ambigus exigent un filtre ou un regroupement supplémentaire.""")
                 run.error(f"Variable réservée ou conflictuelle : {key}. Utiliser les options dédiées.")
         if a.name and not (a.check_env or a.dry_run) and (a.campaign/CSV).exists():
             run.error("Campagne déjà enregistrée. Choisir un autre --name.")
-        bench(a)
+        try:
+            a.blocks = block_grid(a)
+            if a.resume and (a.dry_run or a.check_env or len(a.blocks) < 2):
+                run.error("--resume concerne une grille de plusieurs triplets, hors diagnostic et simulation.")
+            bench(a)
+        except (OSError, ValueError, csv.Error, subprocess.CalledProcessError) as exc:
+            run.error(str(exc))
     else:
         try:
             if args.action == "fetch":
