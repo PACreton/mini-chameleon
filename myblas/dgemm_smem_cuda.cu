@@ -31,23 +31,18 @@ dgemm_smem_kernel( int transA, int transB,
     int col = blockIdx.y * blockDim.y + ty;
 
     double value = 0.0;
-    for (int b = 0; b < (K + BS - 1) / BS; ++b) {
-        int kA = (ty + b*BS);
-        int kB = (tx + b*BS);
-
-         sh_A[ty][tx] = (row < M && kA < K) ? ( transA ? A[row*lda + (tx + b*BS)] : A[(tx + b*BS)*lda + row] ) : 0.0;
-         sh_B[ty][tx] = (col < N && kB < K) ? ( transB ? B[(ty + b*BS)*ldb + col] : B[col*ldb + (ty + b*BS)] ) : 0.0;
+    for (int k = 0; k < K; k += BS) {
+        sh_A[tx][ty] = A[(k+ty)*lda + row];
+        sh_B[tx][ty] = B[col*lda + (k+tx)];
         __syncthreads();
 
-        for (int k = 0; k < BS; ++k)
-            value += sh_A[k][tx] * sh_B[ty][k];
+        for (int i = 0; i < BS; ++i)
+            value += sh_A[tx][i] * sh_B[i][ty];
         __syncthreads();
     }
 
-    if (row < M  && col < N) {
-        double c = (beta == 0.0 )? 0.0 : beta * C[col*ldc+row];
-        C[col*ldc+row] = alpha*value + c;
-    }
+    if (row < M && col < N)
+        C[col*ldc + row] = alpha*value + beta*C[col*ldc + row];
 }
 
 
