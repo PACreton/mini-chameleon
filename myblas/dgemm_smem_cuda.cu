@@ -32,8 +32,8 @@ dgemm_smem_kernel( int transA, int transB,
 
     double value = 0.0;
     for (int k = 0; k < K; k += BS) {
-        sh_A[tx][ty] = A[(k+ty)*lda + row];
-        sh_B[tx][ty] = B[col*lda + (k+tx)];
+        sh_A[tx][ty] = (row < M && k+ty < K) ? ((transA) ? A[row*lda + (k+ty)] : A[(k+ty)*lda + row]) : 0.0;
+        sh_B[tx][ty] = (col < N && k+tx < K) ? ((transB) ?  B[(k+tx)*ldb + col] : B[col*ldb + (k+tx)]) : 0.0;
         __syncthreads();
 
         for (int i = 0; i < BS; ++i)
