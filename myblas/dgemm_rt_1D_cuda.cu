@@ -59,8 +59,8 @@ __global__ void dgemm_rt_1D_kernel(int transA, int transB, int M, int N, int K,
             : 0.0;
     for (int r = 0; r < RT; ++r)
       sh_B[tx][ty + (r*BS)] =
-          (col < N && (k + tx) < K)
-              ? ((transB) ? B[(k + tx) * ldb + col] : B[col * ldb + (k + tx)])
+          ( col + (r*BS) < N && (k + tx) < K)
+              ? ((transB) ? B[(k + tx) * ldb + col + (r*BS)] : B[(col + (r*BS))* ldb + (k + tx)])
               : 0.0;
     __syncthreads();
 
@@ -72,9 +72,9 @@ __global__ void dgemm_rt_1D_kernel(int transA, int transB, int M, int N, int K,
     __syncthreads();
   }
 
-  if (row < M && col < N) {
-    for (int r = 0; r < RT; ++r)
-      C[col * ldc + row] = alpha * value[r] + beta * C[col * ldc + row];
+    for (int r = 0; r < RT; ++r) {
+      if (row < M && (col + (r * BS) < N))
+          C[(col + (r*BS)) * ldc + row] = alpha * value[r] + beta * C[(col + (r*BS)) * ldc + row];
   }
 }
 
