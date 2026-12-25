@@ -47,7 +47,7 @@ dgemm_smem_padding_kernel( int transA, int transB,
 
 
 extern "C" int
-dgemm_smem_cuda_launch( int transA, int transB,
+dgemm_smem_padding_cuda_launch( int transA, int transB,
                    int M, int N, int K,
                    double alpha, const double *A, int lda,
                                  const double *B, int ldb,
