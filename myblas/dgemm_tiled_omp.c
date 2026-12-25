@@ -14,6 +14,18 @@
  */
 #include "myblas.h"
 
+int dgemm_conf8x6_mkblocked( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+                             CBLAS_TRANSPOSE transB, const int M, const int N,
+                             const int K, const double alpha, const double *A,
+                             const int lda, const double *B, const int ldb,
+                             const double beta, double *C, const int ldc );
+int dgemm_blocked( CBLAS_LAYOUT layout, CBLAS_TRANSPOSE transA,
+                   CBLAS_TRANSPOSE transB, const int M, const int N,
+                   const int K, const double alpha, const double *A,
+                   const int lda, const double *B, const int ldb,
+                   const double beta, double *C, const int ldc );
+
+
 int dgemm_tiled_omp( CBLAS_LAYOUT layout,
                      CBLAS_TRANSPOSE transA, CBLAS_TRANSPOSE transB,
                      int M, int N, int K, int b,
@@ -21,98 +33,51 @@ int dgemm_tiled_omp( CBLAS_LAYOUT layout,
                                    const double **B,
                      double beta,        double **C )
 {
-    double lbeta;
-    /* Let's compute the total number of tiles with a *ceil* */
-    int MT = my_iceil( M, b );
-    int NT = my_iceil( N, b );
-    int KT = my_iceil( K, b );
-    int m, n, k, mm, nn, kk;
+    (void)layout; // Tuiles et contenu des tuiles en column-major
 
-    if ( transA == CblasNoTrans ) {
-        if ( transB == CblasNoTrans ) {
-            for( m=0; m<MT; m++ ) {
-                mm = m == (MT-1) ? M - m * b : b;
+    /* Nombre de tuiles, arrondi au superieur */
+    const int MT = my_iceil( M, b );
+    const int NT = my_iceil( N, b );
+    const int KT = my_iceil( K, b );
 
-                for( n=0; n<NT; n++ ) {
-                    nn = n == (NT-1) ? N - n * b : b;
+    // NN : noyau 8x6 + blocage de cache. Autres cas : blocage de cache seul.
+    const int is_nn = (transA == CblasNoTrans) && (transB == CblasNoTrans);
+    const dgemm_fct_t kernel = is_nn ? dgemm_conf8x6_mkblocked : dgemm_blocked;
 
-                    for( k=0; k<KT; k++ ) {
-                        kk = k == (KT-1) ? K - k * b : b;
+    // Tuile (m,k) de op(A) : A[m * rsA + k * csA]. Tuile (k,n) de op(B) : B[k * rsB + n * csB].
+    const int rsA = (transA == CblasNoTrans) ? 1  : KT;
+    const int csA = (transA == CblasNoTrans) ? MT : 1;
+    const int rsB = (transB == CblasNoTrans) ? 1  : NT;
+    const int csB = (transB == CblasNoTrans) ? KT : 1;
 
-                        lbeta = (k == 0) ? beta : 1.;
-                        dgemm_seq( CblasColMajor, transA, transB,
-                                   mm, nn, kk,
-                                   alpha, A[ MT * k + m ], b,
-                                          B[ KT * n + k ], b,
-                                   lbeta, C[ MT * n + m ], b );
-                    }
-                }
-            }
-        }
-        else {
-            for( m=0; m<MT; m++ ) {
-                mm = m == (MT-1) ? M - m * b : b;
+    // m et n : une tuile de C par iteration. k reste sequentiel, car tous les k
+    // modifient la meme tuile de C.
+    #pragma omp parallel for collapse(2) schedule(static)
+    for (int n = 0; n < NT; n++)
+    {
+        for (int m = 0; m < MT; m++)
+        {
+            const int nn = (n == NT - 1) ? N - n * b : b;
+            const int mm = (m == MT - 1) ? M - m * b : b;
+            double   *Cmn = C[MT * n + m];
 
-                for( n=0; n<NT; n++ ) {
-                    nn = n == (NT-1) ? N - n * b : b;
+            // K == 0 : il reste seulement C <- beta * C.
+            if (KT == 0)
+                kernel( CblasColMajor, transA, transB, mm, nn, 0,
+                        0.0, NULL, b, NULL, b, beta, Cmn, b );
 
-                    for( k=0; k<KT; k++ ) {
-                        kk = k == (KT-1) ? K - k * b : b;
+            for (int k = 0; k < KT; k++)
+            {
+                const int    kk    = (k == KT - 1) ? K - k * b : b;
+                const double lbeta = (k == 0) ? beta : 1.0; // beta une seule fois
 
-                        lbeta = (k == 0) ? beta : 1.;
-                        dgemm_seq( CblasColMajor, transA, transB,
-                                   mm, nn, kk,
-                                   alpha, A[ MT * k + m ], b,
-                                          B[ NT * k + n ], b,
-                                   lbeta, C[ MT * n + m ], b );
-                    }
-                }
+                kernel( CblasColMajor, transA, transB, mm, nn, kk,
+                        alpha, A[m * rsA + k * csA], b,
+                               B[k * rsB + n * csB], b,
+                        lbeta, Cmn, b );
             }
         }
     }
-    else {
-        if ( transB == CblasNoTrans ) {
-            for( m=0; m<MT; m++ ) {
-                mm = m == (MT-1) ? M - m * b : b;
-
-                for( n=0; n<NT; n++ ) {
-                    nn = n == (NT-1) ? N - n * b : b;
-
-                    for( k=0; k<KT; k++ ) {
-                        kk = k == (KT-1) ? K - k * b : b;
-
-                        lbeta = (k == 0) ? beta : 1.;
-                        dgemm_seq( CblasColMajor, transA, transB,
-                                   mm, nn, kk,
-                                   alpha, A[ KT * m + k ], b,
-                                          B[ KT * n + k ], b,
-                                   lbeta, C[ MT * n + m ], b );
-                    }
-                }
-            }
-        }
-        else {
-            for( m=0; m<MT; m++ ) {
-                mm = m == (MT-1) ? M - m * b : b;
-
-                for( n=0; n<NT; n++ ) {
-                    nn = n == (NT-1) ? N - n * b : b;
-
-                    for( k=0; k<KT; k++ ) {
-                        kk = k == (KT-1) ? K - k * b : b;
-
-                        lbeta = (k == 0) ? beta : 1.;
-                        dgemm_seq( CblasColMajor, transA, transB,
-                                   mm, nn, kk,
-                                   alpha, A[ KT * m + k ], b,
-                                          B[ NT * k + n ], b,
-                                   lbeta, C[ MT * n + m ], b );
-                    }
-                }
-            }
-        }
-    }
-
     return ALGONUM_SUCCESS;
 }
 
@@ -133,7 +98,7 @@ dgemm_tiled_omp_init( void )
     fct_dgemm_tiled_omp.tiled  = 1;
     fct_dgemm_tiled_omp.starpu = 0;
     fct_dgemm_tiled_omp.name   = "omp-t";
-    fct_dgemm_tiled_omp.helper = "Tiled OpenMP implementation of the dgemm";
+    fct_dgemm_tiled_omp.helper = "Tiled fork-join OpenMP implementation of the dgemm (8x6 MK kernel for NN)";
     fct_dgemm_tiled_omp.fctptr = dgemm_tiled_omp;
     fct_dgemm_tiled_omp.next   = NULL;
 
