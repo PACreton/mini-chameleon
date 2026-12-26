@@ -62,6 +62,9 @@ import subprocess
 import sys
 
 DEFAULT_SIZES = [256, 512, 1280, 1792, 2048]
+# Versions en format tuilé. Seules celles-ci reçoivent -b (défaut de perf_dgemm : 320).
+TILED = ("omp-t", "mpi", "starpu")
+DEFAULT_TILE = 320
 RATE = re.compile(r'([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?)\s*GFlops?(?:/s)?\b', re.I)
 CSV = "dgemm.csv"
 DEFAULT_OUT = Path.home() / "mini-chameleon" / "plots"
@@ -149,9 +152,10 @@ def launch(a, threads):
         env["OMP_PLACES"] = a.omp_places
     if a.omp_proc_bind:
         env["OMP_PROC_BIND"] = a.omp_proc_bind
+    blas = a.blas_threads or threads  # 0 : autant de threads BLAS que --threads
     for key in BLAS:
-        env[key] = str(a.blas_threads)
-    cpus = a.cpus_per_task or max(threads, a.blas_threads)
+        env[key] = str(blas)
+    cpus = a.cpus_per_task or max(threads, blas)
     cmd = ["srun", f"--nodes={a.nodes}", f"--ntasks={a.ntasks}",
            f"--cpus-per-task={cpus}", f"--cpu-bind={a.cpu_bind}", "--export=ALL"]
     if a.mpi:
@@ -309,8 +313,10 @@ def plan(a):
         random.Random(42).shuffle(blocks)
     for size, (m, n, k) in cases(a):
         for t, case, v in product(a.threads, a.trans or ["NN"], a.versions):
-            for block in (blocks if v == "myseq_blocked" and blocks else [None]):
-                yield size, m, n, k, t, case, v, block
+            cols = n * t if a.weak else n  # scalabilité faible : N colonnes par thread
+            for tile in (a.tile or [DEFAULT_TILE]) if v in TILED else [None]:
+                for block in (blocks if v == "myseq_blocked" and blocks else [None]):
+                    yield size, m, cols, k, t, case, v, block, tile
 
 
 def bench(a):
@@ -337,7 +343,8 @@ def bench(a):
         problems = len(a.M)
     # Les témoins sont indépendants des paramètres de blocage.
     calls = problems * len(a.threads) * len(a.trans or ["NN"]) * (
-        len(a.versions) + max(0, len(a.blocks) - 1))
+        len(a.versions) + max(0, len(a.blocks) - 1)
+        + sum(v in TILED for v in a.versions) * max(0, len(a.tile or []) - 1))
     if a.M is not None or a.blocks:
         summary = ["Produit cartésien" if a.cartesian else "Association par position",
                    f"Problèmes (M, N, K) = {problems}"]
@@ -346,7 +353,7 @@ def bench(a):
         summary.append(f"Appels à perf_dgemm = {calls}")
         print(" | ".join(summary), flush=True)
     fields = ("host n M N K version mean stdev warmup threads cpus_per_task nodes ntasks "
-              "cpu_bind mpi job exe wrapper environment explicit transA transB").split()
+              "cpu_bind mpi job exe wrapper environment explicit transA transB b").split()
     if a.blocks:
         fields.extend((*BLOCK_DIMS, "rank", "score"))
     fields.extend(f"run{i+1}" for i in range(a.iters))
@@ -393,14 +400,15 @@ def bench(a):
         if not a.resume:
             writer.writerow(fields)
             f.flush()
-        for index, (size, m, n, k, t, case, v, block) in enumerate(plan(a)):
+        for index, (size, m, n, k, t, case, v, block, tile) in enumerate(plan(a)):
             if index < done:
                 continue
             if (t, block) not in configs:
                 configs[t, block] = prepare_step(a, t, block)
             cmd, env, cpus, hosts, settings = configs[t, block]
             call = cmd + [str(a.exe), "-v", v, "-i", str(count),
-                          "-M", str(m), "-N", str(n), "-K", str(k), *trans_flags(case)]
+                          "-M", str(m), "-N", str(n), "-K", str(k), *trans_flags(case),
+                          *(["-b", str(tile)] if tile else [])]
             if a.dry_run:
                 extra = [f"{k}={env[k]}" for k in BLOCK_KEYS] if block else []
                 print(shlex.join(extra + call))
@@ -418,12 +426,12 @@ def bench(a):
             row = [hosts, size, m, n, k, v, avg, statistics.stdev(values),
                    warm[0] if len(warm)==1 else json.dumps(warm),
                    t, cpus, a.nodes, a.ntasks, a.cpu_bind, a.mpi, env["SLURM_JOB_ID"],
-                   a.exe, a.wrapper or "", json.dumps(settings), int(a.M is not None), *case]
+                   a.exe, a.wrapper or "", json.dumps(settings), int(a.M is not None), *case, tile or ""]
             if a.blocks:
                 row.extend([*(block or ("", "", "")), "", ""])
             writer.writerow(row + values)
             f.flush()
-            label = f" MB/KB/NB={block}" if block else ""
+            label = f" MB/KB/NB={block}" if block else f" b={tile}" if tile else ""
             print(f"{v} {case} {m}×{n}×{k} OMP={t}{label} : {avg:.3f} GFLOP/s", flush=True)
     if a.dry_run:
         return
@@ -554,32 +562,43 @@ def choose_axes(args, fields, rows):
     return x, group, facet
 
 
-def version_label(row):
-    """Seules les tailles de blocs enregistrées dans le CSV font foi."""
+def used_blocks(version, only_nn):
+    """Blocs réellement utilisés. En NN, le noyau 8x6 MK de omp_opt et omp-t ignore NB."""
+    if version == "myseq_blocked":
+        return BLOCK_DIMS
+    if version in ("omp_opt", "omp-t"):
+        return ("MB", "KB") if only_nn else BLOCK_DIMS
+    return ()
+
+
+def version_label(row, shown=(), only_nn=False):
+    """Seules les tailles enregistrées dans le CSV font foi.
+
+    shown : colonnes déjà visibles sur la figure (axe, série ou panneau).
+    """
     version = row["version"]
-    if version != "myseq_blocked":
-        return version
     try:
         env = json.loads(row.get("environment") or "{}")
     except (ValueError, TypeError):
-        return version
+        env = {}
     if not isinstance(env, dict):
-        return version
-    sizes = []
-    for key in BLOCK_KEYS:
-        value = str(env.get(key, "")).strip()
-        if re.fullmatch(r"[1-9][0-9]*", value):
-            sizes.append(f"{key.split('_')[-1]}={value}")
+        env = {}
+    values = [("b", row.get("b"))] if version in TILED else []
+    values += [(dim, env.get("BLOCKSIZE_" + dim)) for dim in used_blocks(version, only_nn)]
+    sizes = [f"{dim}={value}" for dim, value in values
+             if dim not in shown and re.fullmatch(r"[1-9][0-9]*", str(value or "").strip())]
     return f"{version} ({', '.join(sizes)})" if sizes else version
 
 
 def make_panels(rows, x, group, facet, args):
     """Un panneau contient des séries, chacune associe un X à un couple (Y, erreur)."""
     panels = {}
+    shown = x + group + facet
+    only_nn = all(r.get("transA", "N") == r.get("transB", "N") == "N" for r in rows)
     for r in rows:
         panel = tuple(r[c] for c in facet)
         # Garder le nom brut pour les filtres et séparer les blocages distincts.
-        series = tuple(version_label(r) if c == "version" else r[c] for c in group)
+        series = tuple(version_label(r, shown, only_nn) if c == "version" else r[c] for c in group)
         key = tuple(r[c] for c in x)
         points = panels.setdefault(panel, {}).setdefault(series, {})
         if key in points:
@@ -624,7 +643,7 @@ def plot_label(field):
     if run:
         return f"Run {run[1]}"
     return {
-        "version": "Implementation", "n": "Base size n", "shape": "Matrix shape",
+        "version": "Implementation", "n": "Base size n", "b": "Tile size b", "shape": "Matrix shape",
         "rank": "Rank", "score": "Relative score (out of 100)",
         "mean": "Mean performance", "stdev": "Standard deviation",
         "warmup": "Warm-up performance", "threads": "OpenMP threads",
@@ -1036,7 +1055,7 @@ def setup_completion(parser, run, draw):
         # Suggestions uniquement. Ne pas lancer perf_dgemm ou srun sur Tab.
         known = ("myseq_8x6", "myseq_12x4", "myseq_blocked", "myseq_avx",
                  "myseq_ijk", "myseq_jik", "myseq_kij", "myseq_jki", "myseq_adaptive",
-                 "vendor", "seq", "omp", "omp-t", "mpi", "starpu", "myseq_8x6_kblocked",
+                 "vendor", "seq", "omp", "omp_opt", "omp-t", "mpi", "starpu", "myseq_8x6_kblocked",
                  "myseq_8x6_mkblocked", "myseq_8x6_kmblocked", "myseq_Apacked")
         return [v for v in known if v not in (parsed_args.versions or [])]
 
@@ -1077,12 +1096,16 @@ def main():
     for key in MATRIX_DIMS:
         run.add_argument("--"+key, type=int, nargs="+",
                          help=f"Valeurs de {key}. Fournir M, N et K ensemble. Voir --cartesian.")
+    run.add_argument("--tile", type=int, nargs="+", metavar="B",
+                     help=f"Tailles de tuile (perf_dgemm -b) pour {', '.join(TILED)}. Défaut {DEFAULT_TILE}.")
+    run.add_argument("--weak", action="store_true",
+                     help="Scalabilité faible : --N donne le nombre de colonnes par thread. Avec --M --N --K.")
     run.add_argument("--iters",type=int,default=4,help="Mesures conservées (4)")
     run.add_argument("--warmup",type=int,default=1,help="Mesures initiales écartées (1)")
     run.add_argument("--wrapper",type=Path,help="Script Bash exécuté par srun avant le binaire, par exemple ./guix-seq.sh")
     target = run.add_mutually_exclusive_group()
     target.add_argument("--build", metavar="NOM_OU_CHEMIN",
-                        help="Nom sous build/ (défaut : release-seq) ou chemin du répertoire de compilation, par exemple ./build/release-mpi")
+                        help="Nom sous build/ (défaut : release-seq-openMP) ou chemin du répertoire de compilation, par exemple ./build/release-mpi")
     target.add_argument("--exe", type=Path, help="Chemin direct du binaire perf_dgemm")
     run.add_argument("--nodes",type=int,default=1)
     run.add_argument("--ntasks",type=int,default=1)
@@ -1096,7 +1119,7 @@ def main():
     blocks.add_argument("--best-from", metavar="NOM", help="Réutiliser le triplet classé premier dans campaigns/NOM/dgemm.csv.")
     blocks.add_argument("--resume", action="store_true", help="Reprendre une grille interrompue avec les mêmes options et le même job.")
     run.add_argument("--threads",type=int,nargs="+",default=[1],help="Valeurs OMP_NUM_THREADS (1)")
-    run.add_argument("--blas-threads",type=int,default=1,help="OpenBLAS, MKL et BLIS (1)")
+    run.add_argument("--blas-threads",type=int,default=1,help="OpenBLAS, MKL et BLIS (1). 0 : suivre --threads")
     run.add_argument("--omp-places")
     run.add_argument("--omp-proc-bind")
     run.add_argument("--env",action="append",default=[],metavar="NOM=VALEUR",help="Surcharge répétable, par exemple OMPI_MCA_pml=ucx")
@@ -1173,11 +1196,15 @@ Les points ambigus exigent un filtre ou un regroupement supplémentaire.""")
                 run.error("Choisir --sizes 128 256, --default-sizes ou --M ... --N ... --K ...")
             a.sizes = a.sizes or DEFAULT_SIZES
         a.shapes = a.shapes or [(1,1,1)]
-        for items in (a.threads,a.versions or [],a.sizes or [],a.shapes,a.trans or []):
+        for items in (a.threads,a.versions or [],a.sizes or [],a.shapes,a.trans or [],a.tile or []):
             if len(items)!=len(set(items)):
                 run.error("Valeurs dupliquées dans une liste.")
-        if min([a.nodes,a.ntasks,a.blas_threads,*a.threads,*(a.sizes or [])])<1 or a.iters<2 or a.warmup<0:
+        if min([a.nodes,a.ntasks,*a.threads,*(a.sizes or []),*(a.tile or [])])<1 or a.blas_threads<0 or a.iters<2 or a.warmup<0:
             run.error("Paramètres positifs, --iters >= 2 et --warmup >= 0.")
+        if a.weak and a.M is None:
+            run.error("--weak demande --M, --N et --K.")
+        if a.tile and not a.check_env and not set(TILED).intersection(a.versions):
+            run.error(f"--tile concerne seulement {', '.join(TILED)}.")
         if a.ntasks<a.nodes or (a.ntasks>1 and (not a.mpi or a.mpi=="none" or not (a.exe or a.build))):
             run.error("Il faut ntasks >= nodes. En multitâche, fournir --mpi et choisir un binaire MPI avec --build ou --exe.")
         if a.cpus_per_task is not None and a.cpus_per_task<max(*a.threads,a.blas_threads):
@@ -1185,7 +1212,7 @@ Les points ambigus exigent un filtre ou un regroupement supplémentaire.""")
         if max(a.threads)>1 and a.blas_threads>1:
             print("Attention au parallélisme imbriqué OpenMP et BLAS.",file=sys.stderr)
         if not a.exe:
-            build = a.build or "release-seq"
+            build = a.build or "release-seq-openMP"
             if "/" in build or build in (".", "..", "~"):
                 base = Path(build).expanduser()
             else:
