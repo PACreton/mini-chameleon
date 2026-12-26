@@ -20,8 +20,8 @@ dgemm_naive_kernel( int transA, int transB,
                                   const double *B, int ldb,
                     double beta,        double *C, int ldc )
 {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    int j = blockIdx.y * blockDim.y + threadIdx.y;
+    int i = blockIdx.y * blockDim.y + threadIdx.y;
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
 
     if ( ( i >= M ) || ( j >= N ) ) {
         return;
@@ -34,7 +34,7 @@ dgemm_naive_kernel( int transA, int transB,
         acc += a * b;
     }
     C[ i + j * ldc ] = alpha * acc + beta * C[ i + j * ldc ];
-    
+
 }
 
 
@@ -57,8 +57,8 @@ dgemm_cuda_launch( int transA, int transB,
                                            alpha, A, lda, B, ldb,
                                            beta,  C, ldc );
 
-    CUDA_CHECK( cudaGetLastError() );      
-    CUDA_CHECK( cudaDeviceSynchronize() ); 
+    CUDA_CHECK( cudaGetLastError() );
+    CUDA_CHECK( cudaDeviceSynchronize() );
 
     return 0;
 }

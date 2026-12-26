@@ -88,6 +88,8 @@ if ( ENABLE_CUDA )
     dgemm_cublas.c
     dgemm_cuda.c
     dgemm_cuda.cu
+    dgemm_cuda_opt.c
+    dgemm_cuda_opt.cu
     dgemm_smem_cuda.c
     dgemm_smem_cuda.cu
     dgemm_smem_padding_cuda.c

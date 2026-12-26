@@ -56,7 +56,7 @@ dgemm_cuda_init( void )
     fct_dgemm_cuda.cuda    = 1;
     fct_dgemm_cuda.tiled   = 0;
     fct_dgemm_cuda.name    = "cuda";
-    fct_dgemm_cuda.helper  = "CUDA implementation of the dgemm";
+    fct_dgemm_cuda.helper  = "CUDA implementation with no-coalesced access of the dgemm";
     fct_dgemm_cuda.fctptr  = dgemm_cuda;
     fct_dgemm_cuda.next    = NULL;
 
