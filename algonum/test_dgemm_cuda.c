@@ -190,3 +190,64 @@ testone_dgemm_cuda( dgemm_fct_t     dgemm,
 
     return rc;
 }
+
+int testall_dgemm_cuda( dgemm_fct_t dgemm) 
+{
+
+    int all_M[] = { 0, 5, 8, 17, 57 };
+    int all_N[] = { 0, 3, 5, 17, 64 };
+    int all_K[] = { 0, 1, 8, 24, 47 };
+
+    int nb_M = sizeof( all_M ) / sizeof( int );
+    int nb_N = sizeof( all_N ) / sizeof( int );
+    int nb_K = sizeof( all_K ) / sizeof( int );
+
+    int rc = 0;
+    int im, in, ik, m, n, k;   
+    int nbfailed = 0; 
+    int nbpassed = 0;
+    int nbnotimplemented = 0;
+    int nbtests = 4 * nb_M * nb_N * nb_K;
+    CBLAS_TRANSPOSE tA, tB;
+
+    for ( tA = CblasNoTrans; tA <= CblasTrans; tA ++ ) {
+        for ( tB = CblasNoTrans; tB <= CblasTrans; tB ++ ) {
+            for( im = 0; im < nb_M; im ++ ) {
+                m = all_M[im];
+                for( in = 0; in < nb_N; in ++ ) {
+                    n = all_N[in];
+                    for( ik = 0; ik < nb_K; ik ++ ) {
+                        k = all_K[ik];
+
+                        rc = testone_dgemm_cuda( dgemm, tA, tB, m, n, k, 1 );
+                        if (rc == ALGONUM_FAIL) {
+                            nbfailed++;
+                        } else if (rc == ALGONUM_NOT_IMPLEMENTED) {
+                            nbnotimplemented++;
+                        }
+                        nbpassed++;
+                        fprintf( stdout, "Test %4d / %4d\n", nbpassed, nbtests );
+                    }
+                }
+            }
+        }
+    }
+
+    if ( nbnotimplemented > 0 ) {
+        printf( ALGONUM_COLOR_ORANGE "\n Warning: %4d tests out of %d could not be assessed due to non implemented variants\n" ALGONUM_COLOR_RESET, nbnotimplemented, nbtests );
+    }
+    else {
+        printf( "\nAll tested variants were implemented\n" );
+    }
+    if ( nbfailed > 0 ) {
+        printf( ALGONUM_COLOR_RED "\n %4d tests failed out of %d\n" ALGONUM_COLOR_RESET,
+                nbfailed, nbtests - nbnotimplemented );
+    }
+    else {
+        if ( nbtests != nbnotimplemented ) {
+            printf( ALGONUM_COLOR_GREEN "\n Congratulations all %4d tests succeeded\n" ALGONUM_COLOR_RESET,
+                    nbtests - nbnotimplemented );
+        }
+    }
+    return nbfailed;
+}

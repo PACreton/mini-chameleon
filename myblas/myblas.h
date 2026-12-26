@@ -86,6 +86,48 @@ int dgemm_tiled_starpu( CBLAS_LAYOUT layout,
                                      const double **B,
                         double beta,        double **C );
 
+int dgemm_cuda( CBLAS_LAYOUT layout,
+               CBLAS_TRANSPOSE transA, CBLAS_TRANSPOSE transB,
+               int M, int N, int K,
+               double alpha, const double *A, int lda,
+                             const double *B, int ldb,
+               double beta,        double *C, int ldc );
+
+int dgemm_cuda_opt( CBLAS_LAYOUT layout,
+               CBLAS_TRANSPOSE transA, CBLAS_TRANSPOSE transB,
+               int M, int N, int K,
+               double alpha, const double *A, int lda,
+                             const double *B, int ldb,
+               double beta,        double *C, int ldc );
+
+
+int dgemm_smem_cuda( CBLAS_LAYOUT layout,
+               CBLAS_TRANSPOSE transA, CBLAS_TRANSPOSE transB,
+               int M, int N, int K,
+               double alpha, const double *A, int lda,
+                             const double *B, int ldb,
+               double beta,        double *C, int ldc );
+
+int dgemm_smem_padding_cuda( CBLAS_LAYOUT layout,
+               CBLAS_TRANSPOSE transA, CBLAS_TRANSPOSE transB,
+               int M, int N, int K,
+               double alpha, const double *A, int lda,
+                             const double *B, int ldb,
+               double beta,        double *C, int ldc );
+
+int dgemm_rt_1D_cuda( CBLAS_LAYOUT layout,
+               CBLAS_TRANSPOSE transA, CBLAS_TRANSPOSE transB,
+               int M, int N, int K,
+               double alpha, const double *A, int lda,
+                             const double *B, int ldb,
+               double beta,        double *C, int ldc );
+
+int dgemm_rt_2D_cuda( CBLAS_LAYOUT layout,
+               CBLAS_TRANSPOSE transA, CBLAS_TRANSPOSE transB,
+               int M, int N, int K,
+               double alpha, const double *A, int lda,
+                             const double *B, int ldb,
+               double beta,        double *C, int ldc );
 
 int dgetrf_seq( CBLAS_LAYOUT layout,
                 int m, int n, double *A, int lda );

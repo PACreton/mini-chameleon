@@ -83,9 +83,24 @@ if ( ENABLE_MIPP )
 endif()
 
 if ( ENABLE_CUDA )
+  enable_language(CUDA)
+  set(CMAKE_CUDA_ARCHITECTURES native)
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
   list( APPEND myblas_srcs
     dgemm_cublas.c
     dgemm_cuda.c
+    dgemm_cuda.cu
+    dgemm_cuda_opt.c
+    dgemm_cuda_opt.cu
+    dgemm_smem_cuda.c
+    dgemm_smem_cuda.cu
+    dgemm_smem_padding_cuda.c
+    dgemm_smem_padding_cuda.cu
+    dgemm_rt_1D_cuda.c
+    dgemm_rt_1D_cuda.cu
+    dgemm_rt_2D_cuda.c
+    dgemm_rt_2D_cuda.cu
     dgetrf_cuda.c
     )
 endif()
@@ -135,4 +150,3 @@ install(TARGETS myblas
   RUNTIME DESTINATION bin
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib)
-
