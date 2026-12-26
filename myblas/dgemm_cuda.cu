@@ -50,8 +50,8 @@ dgemm_cuda_launch( int transA, int transB,
     }
 
     dim3 block( BLOCK_DIM, BLOCK_DIM );
-    dim3 grid( ( M + BLOCK_DIM - 1 ) / BLOCK_DIM,
-               ( N + BLOCK_DIM - 1 ) / BLOCK_DIM );
+    dim3 grid( ( N + BLOCK_DIM - 1 ) / BLOCK_DIM,
+               ( M + BLOCK_DIM - 1 ) / BLOCK_DIM );
 
     dgemm_naive_kernel<<< grid, block >>>( transA, transB, M, N, K,
                                            alpha, A, lda, B, ldb,
